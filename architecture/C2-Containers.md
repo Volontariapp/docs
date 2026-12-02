@@ -132,7 +132,7 @@ The **API Gateway** is the only application component exposed to the Internet (t
 It protects the internal system by handling two main flows:
 
 ### 1. Synchronous communication (HTTP to gRPC)
-1. It reads the access token (a JWT issued by the platform itself and signed with RS256 by `@volontariapp/auth`; no third-party identity provider was found in `api-gateway/src`).
+1. It reads the access token: an RS256 JWT issued at login by `ms-user` (`AuthService` in `@volontariapp/domain-user`, signing through `@volontariapp/auth`) and verified by the gateway. No third-party identity provider was found in `api-gateway/src`.
 2. It validates authentication and creates a signed **internal token**, attached to the gRPC metadata (`x-internal-token`).
 3. It routes the request to the right microservice (`ms-user`, `ms-event`, and so on) over **gRPC**.
 
@@ -182,7 +182,7 @@ In the cluster, each gRPC service is exposed by a ClusterIP `Service` on port `8
 
 ## Kubernetes Resource Requests and Limits
 
-CPU and memory requests and limits are set per container in the `deploy` repository (`apps/base/<service>/deployment*.yaml`). They are tuned from load test measurements and differ by component (for example, the API Gateway and microservice API containers request `250m` CPU and `128Mi` memory, while outbox runners request `10m` and `32Mi`). Refer to the manifests for current values rather than to a copy in this document.
+CPU and memory requests and limits are set per container in the `deploy` repository (`apps/base/<service>/deployment*.yaml`). They are tuned from load test measurements and differ by component (for example, the API Gateway and microservice API containers request `250m` CPU and `128Mi` memory, while the `ms-user` outbox runner requests `10m` and `32Mi`). Refer to the manifests for current values rather than to a copy in this document.
 
 ---
 

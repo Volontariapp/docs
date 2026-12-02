@@ -35,7 +35,7 @@ docs/
 
 ## Features
 
-The status column was re-checked against `origin/main` of the code repositories on 2026-12-02. It says what is in the code, not what is deployed.
+The statuses of matching, stockage-fichiers, scoring, live-events and suppression-compte were re-checked against `origin/main` of the code repositories on 2026-12-02; the other rows are taken from each folder. The column says what is in the code, not what is deployed.
 
 | Folder | Topic | Status |
 | :--- | :--- | :--- |

@@ -82,7 +82,7 @@ Even within the production namespace, `ms-user` cannot reach the `ms-social` dat
 
 In a Kubernetes cluster, databases (PostgreSQL, Neo4j) and Redis often take longer to start than the NestJS services.
 To avoid restart loops (`CrashLoopBackOff`), the Deployments include an **InitContainer** (`busybox`).
-This InitContainer checks the TCP port of the dependency (for example `nc -zv ms-user-db-postgresql 5432`, or `nc -zv redis-master 6379` for the runners) in a wait loop before the main application container starts.
+This InitContainer checks the TCP port of the dependency (for example `nc -zv ms-user-db-postgresql 5432` or `nc -zv redis-master 6379`) in a wait loop before the main application container starts.
 
 This gives a clean startup and lets pods recover on their own after a partial loss of the persistence layer.
 
