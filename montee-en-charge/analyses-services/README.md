@@ -1,64 +1,64 @@
-# Analyses de CPU par service
+# CPU Analyses per Service
 
-Analyses détaillées, service par service, de ce qui coûte du CPU à chaque requête et de la façon de le réduire. Rédigées le 2026-11-09 par des agents Claude Code en analyse seule (aucun code modifié, aucune base de production interrogée), à partir du code sur `origin/main` et, quand ils existent, des profils CPU pris à 225 req/s ([chapitre 04](../04-resultats.md), section 4.5). Chaque affirmation est marquée FAIT, INFERENCE ou NON VERIFIE.
+Detailed analyses, service by service, of what costs CPU on each request and how to reduce it. Written on 2026-11-09 by Claude Code agents in analysis-only mode (no code changed, no production database queried), from the code on `origin/main` and, when they exist, from the CPU profiles taken at 225 req/s ([chapter 04](../04-resultats.md), section 4.5). Each statement is labeled FAIT (fact), INFERENCE or NON VERIFIE (not verified). The reports are in French.
 
-| Service | Profil CPU | Rapport | Statut |
+| Service | CPU profile | Report | Status |
 | :--- | :--- | :--- | :--- |
-| `ms-user` | aucun, estimations par lecture de code | [ms-user.md](ms-user.md) | rédigé |
-| `ms-social` | résumé du profil à 225 req/s (fichier écrasé, voir plus bas) | [ms-social.md](ms-social.md) | rédigé |
-| `ms-event` | résumé du profil à 225 req/s (fichier écrasé), micro-mesures locales | [ms-event.md](ms-event.md) | rédigé |
-| `ms-post` | aucun, estimations par lecture de code et banc local | [ms-post.md](ms-post.md) | rédigé |
-| `api-gateway` | résumé du profil à 225 req/s (fichier écrasé), profil détaillé du 2026-11-08 | [api-gateway.md](api-gateway.md) | rédigé |
+| `ms-user` | none, estimates from reading the code | [ms-user.md](ms-user.md) | written |
+| `ms-social` | summary of the profile at 225 req/s (file overwritten, see below) | [ms-social.md](ms-social.md) | written |
+| `ms-event` | summary of the profile at 225 req/s (file overwritten), local micro-benchmarks | [ms-event.md](ms-event.md) | written |
+| `ms-post` | none, estimates from reading the code and a local benchmark | [ms-post.md](ms-post.md) | written |
+| `api-gateway` | summary of the profile at 225 req/s (file overwritten), detailed profile of 2026-11-08 | [api-gateway.md](api-gateway.md) | written |
 
-## Note sur les profils CPU à 225 req/s
+## Note on the CPU profiles at 225 req/s
 
-Les trois profils pris à 10:03Z (gateway, `ms-social`, `ms-event`) ont été analysés juste après la capture : 30,4 s chacun, 48 %, 70 % et 58 % d'occupation. Les chiffres de la section 4.5 du [chapitre 04](../04-resultats.md) viennent de cette lecture et restent valables (FAIT). Les fichiers ont ensuite été **écrasés à 10:06:45Z** par une seconde capture lancée pendant la suppression des pods profilés : ils ne contiennent plus que l'arrêt des processus (`_kill`, hooks d'arrêt). Les rapports `ms-event` et `api-gateway` ont été rédigés à partir de ces fichiers écrasés, d'où leur avertissement en tête : ils s'appuient sur le résumé ci-dessus, sur le profil détaillé de la gateway du 2026-11-08 et sur la lecture du code. Pour connaître le temps inclusif par handler, il faut refaire les profils, en nommant chaque fichier par son heure pour ne pas l'écraser.
+The three profiles taken at 10:03Z (gateway, `ms-social`, `ms-event`) were analyzed right after capture: 30.4 s each, 48 %, 70 % and 58 % busy. The figures in section 4.5 of [chapter 04](../04-resultats.md) come from that reading and remain valid (FAIT). The files were then **overwritten at 10:06:45Z** by a second capture started while the profiled pods were being deleted: they now only contain the process shutdown (`_kill`, shutdown hooks). The `ms-event` and `api-gateway` reports were written from these overwritten files, hence the warning at their top: they rely on the summary above, on the detailed gateway profile of 2026-11-08 and on reading the code. To get the inclusive time per handler, the profiles must be taken again, naming each file by its time so it is not overwritten.
 
-## À retenir pour `ms-user`
+## Key points for `ms-user`
 
-- Seule la route `me` l'appelle dans le mélange de charge (un `GetUser` par requête).
-- Chaque lecture fait deux requêtes SQL au lieu d'une (TypeORM, `findOne` avec relations).
-- ms-user pèse environ 3 % du CPU du nœud : ses optimisations rapportent 1 à 2 % du nœud au plus.
-- **Constat de sécurité, non corrigé à ce jour** : `ListUsers` n'a pas de `GrpcInternalGuard` (`ms-user/src/modules/user/controllers/queries/user.query.controller.ts:75-91`) et renvoie l'email déchiffré. À traiter séparément de la performance (décision de Victor, 2026-11-09 : faire le point plus tard).
+- Only the `me` route calls it in the load mix (one `GetUser` per request).
+- Each read runs two SQL queries instead of one (TypeORM, `findOne` with relations).
+- ms-user weighs about 3 % of the node CPU: its optimizations yield 1 to 2 % of the node at most.
+- **Security finding, not fixed (re-checked on 2026-12-02)**: `ListUsers` has no `GrpcInternalGuard` (`ms-user/src/modules/user/controllers/queries/user.query.controller.ts:75-91`) and returns the decrypted email. To be handled separately from performance (Lead Dev decision, 2026-11-09: review later).
 
-## À retenir pour `ms-post`
+## Key points for `ms-post`
 
-- Le `COUNT` du total est la requête la plus chère de `ms-post-db` : un parcours complet de `posts` (5,6 ms au banc, 50 fois la page), à cause du terme `"authorId" = :lecteur`. Le cache actuel du total est indexé par lecteur : environ 65 % de réussite dans la rampe, proche de 0 en trafic réel.
-- Chaque page fait deux requêtes SQL (mode « deux requêtes » de TypeORM avec `skip`/`take` et jointure) et un appel `ms-social` (`GetEventsRelatedToPosts`).
-- Le plus gros levier de plateforme : mettre en cache les liens post vers événement dans `ms-post`, ce qui soulage aussi `ms-social`, le processus le plus chargé.
-- Écart inexpliqué : environ 9 ms de CPU par `listPosts` mesurés en prod contre moins de 1 ms expliqué par la base : un profil est la première action.
-- Les scripts du banc local (schéma, données, `EXPLAIN`) sont restés dans le répertoire de session de l'agent et ne sont pas versionnés.
+- The `COUNT` of the total is the most expensive query of `ms-post-db`: a full scan of `posts` (5.6 ms in the benchmark, 50 times the page), because of the `"authorId" = :reader` term. The current total cache is keyed by reader: about 65 % hit rate in the ramp, close to 0 in real traffic.
+- Each page runs two SQL queries (TypeORM "two queries" mode with `skip`/`take` and a join) and one `ms-social` call (`GetEventsRelatedToPosts`).
+- The biggest platform lever: cache the post-to-event links in `ms-post`, which also relieves `ms-social`, the busiest process.
+- Unexplained gap: about 9 ms of CPU per `listPosts` measured in production versus less than 1 ms explained by the database: a profile is the first action.
+- The local benchmark scripts (schema, data, `EXPLAIN`) stayed in the agent's session directory and are not versioned.
 
-## À retenir pour `ms-event`
+## Key points for `ms-event`
 
-- La recherche (`searchAdvanced`) passe chaque identifiant exclu comme un paramètre SQL séparé : jusqu'à 2 000 paramètres et une requête de près de 14 000 caractères, envoyée deux fois, car `getManyAndCount` ajoute un `COUNT(1)` sans `LIMIT` avec le même filtre.
-- INFERENCE : ce `COUNT` sur toute la table `events`, environ 100 fois par seconde, est la cause la plus probable de la charge de `ms-event-db`, la base la plus chargée.
-- Côté pod, la validation de chaque identifiant (`@IsUUID`) et la sérialisation des 2 000 valeurs pèsent environ 12 à 15 % (micro-mesures locales).
-- Leviers principaux : supprimer ou mettre en cache le `COUNT`, passer chaque liste comme un seul paramètre tableau, alléger la validation des identifiants (décision de sécurité à prendre).
+- The search (`searchAdvanced`) passes each excluded identifier as a separate SQL parameter: up to 2,000 parameters and a query of nearly 14,000 characters, sent twice, because `getManyAndCount` adds a `COUNT(1)` without `LIMIT` with the same filter.
+- INFERENCE: this `COUNT` over the whole `events` table, about 100 times per second, is the most likely cause of the load on `ms-event-db`, the busiest database.
+- On the pod side, validating each identifier (`@IsUUID`) and serializing the 2,000 values weigh about 12 to 15 % (local micro-benchmarks).
+- Main levers: remove or cache the `COUNT`, pass each list as a single array parameter, lighten identifier validation (security decision to make).
 
-## À retenir pour `api-gateway`
+## Key points for `api-gateway`
 
-- Le jeton interne RS256 est signé à chaque requête alors qu'il vaut 1 h : environ 0,6 ms par requête dans le pool de threads, invisible dans le profil du fil principal, et sur le chemin critique avant le premier appel gRPC.
-- Les instrumentations OpenTelemetry `express` et `router` produisent environ 15 des 20 spans par requête ; une variable d'environnement de `deploy` suffit pour les couper.
-- `events-list-app` enchaîne 2 à 3 appels gRPC en série (exclusions, recherche, compteurs) qu'on ne peut pas paralléliser sans casser la pagination : seul le cache des exclusions (C2) retire un aller-retour.
-- Gain total estimé : 15 à 20 % du CPU de la gateway (INFERENCE). Fastify et ES256 ou EdDSA écartés pour l'instant.
+- The RS256 internal token was signed on every request although it is valid for 1 hour: about 0.6 ms per request in the thread pool, invisible in the main thread profile, and on the critical path before the first gRPC call. (Since then, `@volontariapp/auth` can reuse a signed internal token for the same identity, see wave 2 in [chapter 08](../08-memoire-vague2-et-400.md).)
+- The OpenTelemetry `express` and `router` instrumentations produce about 15 of the 20 spans per request; an environment variable in `deploy` is enough to turn them off.
+- `events-list-app` chains 2 to 3 gRPC calls in series (exclusions, search, counters) that cannot be parallelized without breaking pagination: only the exclusions cache (C2) removes one round trip.
+- Estimated total gain: 15 to 20 % of the gateway CPU (INFERENCE). Fastify and ES256 or EdDSA set aside for now.
 
-## À retenir pour `ms-social`
+## Key points for `ms-social`
 
-- `GetSearchExclusions` représente environ 70 % des appels reçus par `ms-social` et 84 % de ses requêtes Neo4j (INFERENCE, calcul à partir du mélange). Chaque appel lance 2 requêtes Cypher, chacune dans sa propre session, qui renvoient jusqu'à 1 001 lignes.
-- Correction du [chapitre 04](../04-resultats.md), section 4.5 : la ligne de log la plus fréquente n'est pas celle des posts. Les lignes d'exclusions contiennent l'identifiant de l'utilisateur, ce qui les avait dispersées dans le comptage par message.
-- Le driver Neo4j (6.3.0) capture une pile d'appels pour chaque résultat, sans option pour l'éviter : le seul levier est de faire moins de requêtes.
-- Leviers principaux : le cache des exclusions à la gateway (C2, décision produit, 20 à 60 % de `ms-social`), une seule requête Cypher pour les exclusions (`domain-social`, règle du STOP), les lignes `info` des lectures en `debug`.
-- Un cache de jetons vérifiés dans `ms-social` seul ne servirait à rien : la gateway signe un nouveau jeton à chaque requête.
+- `GetSearchExclusions` accounts for about 70 % of the calls received by `ms-social` and 84 % of its Neo4j queries (INFERENCE, computed from the mix). Each call runs 2 Cypher queries, each in its own session, returning up to 1,001 rows.
+- Correction of [chapter 04](../04-resultats.md), section 4.5: the most frequent log line is not the posts one. The exclusions lines contain the user identifier, which had scattered them in the count per message.
+- The Neo4j driver (6.3.0) captures a stack trace for each result, with no option to avoid it: the only lever is to run fewer queries.
+- Main levers: the exclusions cache at the gateway (C2, product decision, 20 to 60 % of `ms-social`), a single Cypher query for exclusions (`domain-social`, STOP rule), the per-read `info` lines moved to `debug`.
+- A cache of verified tokens in `ms-social` alone would be useless: the gateway signed a new token on every request.
 
-## Synthèse : ce qui revient dans plusieurs rapports
+## Summary: what comes up in several reports
 
-| Levier | Services concernés | Où | Prérequis |
+| Lever | Services involved | Where | Prerequisite |
 | :--- | :--- | :--- | :--- |
-| Cache des exclusions (C2) | gateway, `ms-social`, Neo4j | `api-gateway` | Décision produit sur le délai d'application d'un blocage |
-| Jeton interne réutilisé, jetons vérifiés en cache (C3) | gateway et tous les `ms-*` | `@volontariapp/auth` | Règle du STOP, revue de sécurité |
-| Lignes `info` par appel passées en `debug` (plan 2.4) | tous les `ms-*`, gateway | chaque dépôt | aucun |
-| Instrumentations OpenTelemetry inutiles coupées | tous | `deploy` (`OTEL_NODE_DISABLED_INSTRUMENTATIONS`) | vérifier une trace dans Datadog après |
-| Deux requêtes SQL au lieu d'une (TypeORM, pagination ou `findOne` avec jointure) | `ms-user`, `ms-post` | `domain-user`, `domain-post` | Règle du STOP |
-| `COUNT` coûteux recalculé à chaque recherche ou page | `ms-event`, `ms-post` | `domain-event`, `domain-post` | Règle du STOP, décision sur le sens du total |
-| Nouveau profil CPU, fichiers nommés par l'heure | tous | Victor | Ne pas supprimer le pod pendant la capture |
+| Exclusions cache (C2) | gateway, `ms-social`, Neo4j | `api-gateway` | Product decision on how long a block may take to apply |
+| Reused internal token, cached verified tokens (C3) | gateway and all `ms-*` | `@volontariapp/auth` | STOP rule, security review |
+| Per-call `info` lines moved to `debug` (plan 2.4) | all `ms-*`, gateway | each repository | none |
+| Useless OpenTelemetry instrumentations turned off | all | `deploy` (`OTEL_NODE_DISABLED_INSTRUMENTATIONS`) | check a trace in Datadog afterwards |
+| Two SQL queries instead of one (TypeORM, pagination or `findOne` with a join) | `ms-user`, `ms-post` | `domain-user`, `domain-post` | STOP rule |
+| Expensive `COUNT` recomputed on each search or page | `ms-event`, `ms-post` | `domain-event`, `domain-post` | STOP rule, decision on the meaning of the total |
+| New CPU profile, files named by time | all | Lead Dev | Do not delete the pod during capture |

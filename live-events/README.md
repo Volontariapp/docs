@@ -1,86 +1,86 @@
-# Rejoindre un événement en direct (`live-events`)
+# Join a Live Event (`live-events`)
 
-Ce dossier décrit une nouvelle fonction de `nativapp` : depuis le bouton central de l'application, proposer à l'utilisateur de **rejoindre un événement qui est en cours autour de lui**, avec le trajet à pied et le temps de marche, puis (palier ultérieur) partager sa position avec l'organisateur pour ne pas se perdre en chemin.
+This folder describes a `nativapp` feature: from the app's central button, offer the user to **join an event that is happening right now near them**, with the walking route and walking time, then (later tier) share their position with the organizer so they do not get lost on the way. The numbered design documents are in French.
 
 > [!NOTE]
-> **Statut au 2026-11-07 : P1, P2 et P3 livrés ; P4 : back-end livré, front en cours.** Les PR sont fusionnées, pas encore déployées. Voir [Livré par palier](#livré-par-palier) et [Livré vs conçu](#livré-vs-conçu). Les décisions sont dans [02](02-decisions.md). Les constats de conception viennent de la lecture du code le 2026-11-07 ; chaque constat porte son chemin (et sa ligne quand elle a été lue). Ce qui reste non vérifié est listé dans [06](06-risques-et-verifications.md). En cas de doute sur ce qui existe, le code et les skills `volontariapp-*` font foi.
+> **Status as of 2026-11-07, re-checked on 2026-12-02: tiers P1 to P4 are merged on `main`.** The P4 front end (participant position sharing, organizer live map) has since been merged in `nativapp` (#117, #118). See [Delivered by tier](#delivered-by-tier) and [Delivered vs designed](#delivered-vs-designed). The decisions are in [02](02-decisions.md). The design findings come from reading the code on 2026-11-07; each finding carries its path (and its line when it was read). What remains unverified is listed in [06](06-risques-et-verifications.md). When in doubt about what exists, the code and the `volontariapp-*` skills are authoritative.
 
 > [!WARNING]
-> **Deux faits changent la nature du chantier.**
-> 1. **Rien ne démarre un événement automatiquement.** `IN_PROGRESS` n'est posé que par l'organisateur (ou un admin) via `changeState` ; le seul job qui change un état est le repli `withFallback` qui rejoue ce même `changeState` quand `ms-event` est indisponible (`workers-runners/worker-event/src/workers/handlers/fallback/fallback-change-event-state.handler.ts:36-37`). La règle "en direct" doit donc s'appuyer sur les dates, pas sur l'état seul ([01](01-etat-des-lieux.md) section 4).
-> 2. **Les données de démo ne contiennent aucun événement en cours** : le seed crée des événements passés ou à au moins un jour d'ici ([01](01-etat-des-lieux.md) section 7). Le lot LE-04 en ajoute.
+> **Two facts change the nature of the work.**
+> 1. **Nothing starts an event automatically.** `IN_PROGRESS` is only set by the organizer (or an admin) through `changeState`; the only job that changes a state is the `withFallback` fallback that replays that same `changeState` when `ms-event` is unavailable (`workers-runners/worker-event/src/workers/handlers/fallback/fallback-change-event-state.handler.ts:36-37`). The "live" rule must therefore rely on dates, not on the state alone ([01](01-etat-des-lieux.md) section 4).
+> 2. **The demo data contained no ongoing event**: the seed created events in the past or at least one day ahead ([01](01-etat-des-lieux.md) section 7). Batch LE-04 adds some.
 
-## Livré par palier
+## Delivered by tier
 
-| Palier | État | PR fusionnées |
+| Tier | State | Merged PRs |
 | :--- | :--- | :--- |
-| P1 | Livré | `nativapp` #111 (socle), #112 (écran), #114 (bouton central et navigation), #115 (correctif de tests) ; `api-gateway` #109 (seed d'événements en cours, options `liveEventCount` et `liveEventDurationMinutes`) |
-| P2 | Livré | `nativapp` #112 (écran, trajet à pied) |
-| P3 | Livré | `proto-registry` #41 (`end_at_from`) ; `npm-packages` #302 (régénération automatique) et #301 (`contracts` 4.10.0, `domain-event` 3.16.0, `messaging` 2.33.0) ; `ms-event` #91 ; `api-gateway` #110 ; `nativapp` #116 |
-| P4 | Back-end livré, front en cours | `ws-service` #54 (`src/modules/live`) ; `api-gateway` #111 (`PUT` et `DELETE /live/events/:eventId/sharing`). En cours : `nativapp` LE-11a (partage côté participant). À faire : LE-11b (carte organisateur) |
+| P1 | Delivered | `nativapp` #111 (foundation), #112 (screen), #114 (central button and navigation), #115 (test fix); `api-gateway` #109 (seed of ongoing events, options `liveEventCount` and `liveEventDurationMinutes`) |
+| P2 | Delivered | `nativapp` #112 (screen, walking route) |
+| P3 | Delivered | `proto-registry` #41 (`end_at_from`); `npm-packages` #302 (automatic regeneration) and #301 (`contracts` 4.10.0, `domain-event` 3.16.0, `messaging` 2.33.0); `ms-event` #91; `api-gateway` #110; `nativapp` #116 |
+| P4 | Delivered | `ws-service` #54 (`src/modules/live`); `api-gateway` #111 (`PUT` and `DELETE /live/events/:eventId/sharing`); `nativapp` #117 (participant sharing, LE-11a) and #118 (organizer live map, LE-11b) |
 
-Reste à faire : déploiement du back, essais V3 (proxy, messages entrants) et V4 (appareil), voir [06](06-risques-et-verifications.md). La PR `docs` #10 a intégré la relecture de conception. Le détail par lot est dans [05](05-plan-de-pr-et-lots.md).
+Follow-ups in the original plan: trials V3 (proxy, inbound messages) and V4 (device), see [06](06-risques-et-verifications.md). The `docs` PR #10 included the design review. Details per batch are in [05](05-plan-de-pr-et-lots.md).
 
-## Livré vs conçu
+## Delivered vs designed
 
-| Sujet | Conçu | Livré |
+| Topic | Designed | Delivered |
 | :--- | :--- | :--- |
-| Module `ws-service` | Fichiers à plat | `src/modules/live` en structure SOLID : contrôleur et gateway de transport, services de cas d'usage, interfaces de repository (autorisation, position, cadence) injectées, implémentations Redis |
-| `DELETE` du partage sans autorisation | Non précisé | Réponse 204 sans notification |
-| Cadence des positions | Limitation de fréquence | Clé Redis `live:rate` posée par `SET NX PX` |
-| Identifiants | Non contraints | Motif `^[A-Za-z0-9_-]{1,128}$` |
-| États autorisés (gateway) | Événement en direct | Liste blanche : `PUBLISHED` et `IN_PROGRESS` ; `DRAFT` refusé |
-| Refus côté gateway | Erreurs distinctes | Réponse `EVENT_NOT_FOUND` 404 pour tout refus (pas de fuite d'existence) |
-| Client HTTP gateway vers `ws-service` | Non précisé | Client axios sans redirection |
-| Seed | Profils normal, fin proche, complet | Profil complet : capacité 1 |
-| GPS | Non précisé | Section "Mon événement" sur la première page des participations |
+| `ws-service` module | Flat files | `src/modules/live` with a SOLID structure: transport controller and gateway, use case services, injected repository interfaces (authorization, position, rate), Redis implementations |
+| `DELETE` of sharing without authorization | Not specified | 204 response without notification |
+| Position rate | Rate limiting | Redis key `live:rate` set with `SET NX PX` |
+| Identifiers | Not constrained | Pattern `^[A-Za-z0-9_-]{1,128}$` |
+| Allowed states (gateway) | Live event | Allow list: `PUBLISHED` and `IN_PROGRESS`; `DRAFT` refused |
+| Refusal at the gateway | Distinct errors | `EVENT_NOT_FOUND` 404 for every refusal (no existence leak) |
+| Gateway HTTP client to `ws-service` | Not specified | axios client without redirects |
+| Seed | Normal, ending soon and full profiles | Full profile: capacity 1 |
+| GPS | Not specified | "My event" section on the first page of participations |
 
-## Par où commencer
+## Where to start
 
-1. [02 - Décisions](02-decisions.md) : ce qui est décidé, et ce qui reste à trancher avec une valeur par défaut.
-2. [05 - Plan de PR et lots](05-plan-de-pr-et-lots.md) : l'ordre des PR, ce qui se fait en parallèle, quel agent prend quel lot.
-3. [03](03-nativapp.md) et [04](04-contrats-et-backend.md) : le détail technique d'un lot.
+1. [02 - Decisions](02-decisions.md): what is decided, and what remains open with a default value.
+2. [05 - PR plan and batches](05-plan-de-pr-et-lots.md): the order of PRs, what runs in parallel, which agent takes which batch.
+3. [03](03-nativapp.md) and [04](04-contrats-et-backend.md): the technical details of a batch.
 
-## Principe en cinq lignes
+## The principle in five lines
 
-1. Le bouton central (`QuickActionsModal`) gagne une troisième action. Elle ouvre un écran racine `LiveEvent`, commun : "Mon événement en direct" (si l'utilisateur participe à un événement en cours) et "Autour de moi" (propositions).
-2. Le client cherche avec la route existante `GET /events` (zone de 2 km, états `PUBLISHED` et `IN_PROGRESS`, fenêtre de dates) puis **filtre côté client** : l'événement est en cours, il reste assez de temps pour y aller et y rester.
-3. Le temps de marche vient d'OSRM (hôte piéton `routing.openstreetmap.de/routed-foot`), directement depuis l'app. Le tracé s'affiche dans l'app avec `react-native-maps`.
-4. Rejoindre utilise la route existante `POST /social/events/:eventId/participate`. Un événement complet est proposé en grisé, non joignable.
-5. Le partage de position (palier 4) est **séparé, optionnel, désactivé par défaut**, visible de l'organisateur seul, arrondi à environ 100 m, jamais conservé en base.
+1. The central button (`QuickActionsModal`) gets a third action. It opens a shared root screen `LiveEvent`: "My live event" (if the user takes part in an ongoing event) and "Around me" (suggestions).
+2. The client searches with the existing `GET /events` route (2 km area, states `PUBLISHED` and `IN_PROGRESS`, date window) then **filters on the client**: the event is ongoing, and there is enough time left to get there and stay.
+3. The walking time comes from OSRM (pedestrian host `routing.openstreetmap.de/routed-foot`), called directly from the app. The route is drawn in the app with `react-native-maps`.
+4. Joining uses the existing `POST /social/events/:eventId/participate` route. A full event is shown greyed out and cannot be joined.
+5. Position sharing (tier 4) is **separate, optional and off by default**, visible to the organizer only, rounded to about 100 m, and never stored in a database.
 
-## Paliers
+## Tiers
 
-| Palier | Contenu | Dépôts touchés | Contrat à changer |
+| Tier | Content | Repositories touched | Contract change |
 | :--- | :--- | :--- | :--- |
-| P1 | Bouton, recherche, liste de 3 plus les complets en grisé, participation | `nativapp`, `api-gateway` (seed de démo) | Aucun |
-| P2 | Trajet à pied, temps de marche, écran commun "Événement en direct" | `nativapp` | Aucun |
-| P3 | Filtre serveur `endAtFrom` (supprime la troncature de la recherche) | `proto-registry`, `npm-packages`, `ms-event`, `api-gateway`, `nativapp` | Un champ proto |
-| P4 | Partage de position vers l'organisateur (version réduite) | `npm-packages` (`messaging`), `ws-service`, `api-gateway`, `nativapp` | Types WebSocket, pas de proto |
-| P5 | Hors périmètre : rappel de fin, démarrer un direct, capacité côté serveur, audience "amis" | à décider | à décider |
+| P1 | Button, search, list of 3 plus full events greyed out, participation | `nativapp`, `api-gateway` (demo seed) | None |
+| P2 | Walking route, walking time, shared "Live event" screen | `nativapp` | None |
+| P3 | Server-side `endAtFrom` filter (removes the search truncation) | `proto-registry`, `npm-packages`, `ms-event`, `api-gateway`, `nativapp` | One proto field |
+| P4 | Position sharing with the organizer (reduced version) | `npm-packages` (`messaging`), `ws-service`, `api-gateway`, `nativapp` | WebSocket types, no proto |
+| P5 | Out of scope: end reminder, starting a live event, server-side capacity, "friends" audience | to be decided | to be decided |
 
-**La démo P1 + P2 ne demande aucun changement de contrat ni de service** : elle est utilisable après les lots LE-02, LE-03a, LE-03b et LE-04.
+**The P1 + P2 demo requires no contract or service change**: it is usable after batches LE-02, LE-03a, LE-03b and LE-04.
 
 ## Navigation
 
-| Fichier | Contenu |
+| File | Content |
 | :--- | :--- |
-| [01 - État des lieux](01-etat-des-lieux.md) | Ce qui existe, avec preuves (chemins, lignes, mesures) |
-| [02 - Décisions](02-decisions.md) | Décisions validées le 2026-11-07, décisions ouvertes avec valeur par défaut |
-| [03 - nativapp](03-nativapp.md) | Fichiers, types, constantes, requête, règle de sélection, écrans, tests |
-| [04 - Contrats et back-end](04-contrats-et-backend.md) | Champ proto, contrats npm, gateway, ws-service, Redis, réseau, vie privée |
-| [05 - Plan de PR et lots](05-plan-de-pr-et-lots.md) | Ordre des PR, vagues parallèles, lots LE-01 à LE-13, consignes aux sous-agents |
-| [06 - Risques et vérifications](06-risques-et-verifications.md) | Ce qui n'est pas vérifié, risques, plan de test |
+| [01 - Current state](01-etat-des-lieux.md) | What exists, with evidence (paths, lines, measurements) |
+| [02 - Decisions](02-decisions.md) | Decisions validated on 2026-11-07, open decisions with a default value |
+| [03 - nativapp](03-nativapp.md) | Files, types, constants, request, selection rule, screens, tests |
+| [04 - Contracts and back end](04-contrats-et-backend.md) | Proto field, npm contracts, gateway, ws-service, Redis, network, privacy |
+| [05 - PR plan and batches](05-plan-de-pr-et-lots.md) | PR order, parallel waves, batches LE-01 to LE-13, instructions for sub-agents |
+| [06 - Risks and checks](06-risques-et-verifications.md) | What is not verified, risks, test plan |
 
-## Décisions d'architecture (ADR synthétiques)
+## Architecture decisions (summary ADRs)
 
-| # | Décision | Alternative écartée | Raison principale |
+| # | Decision | Rejected alternative | Main reason |
 | :--- | :--- | :--- | :--- |
-| ADR-1 | Filtrer "en direct" sur les dates côté client (`isEventLive` existant, plus `fin > maintenant`, état différent de `CANCELLED` et `FINISHED`) | Filtrer sur `IN_PROGRESS` seul | Aucune transition automatique ne démarre un événement ([01](01-etat-des-lieux.md) section 4) |
-| ADR-2 | Trajet par OSRM piéton appelé depuis l'app | OpenRouteService, lien profond vers Plans ou Google Maps | Sans clé ni secret, tracé dans l'app, front non déployé (démo). `router.project-osrm.org` ignore le profil piéton |
-| ADR-3 | Un seul cycle de contrats : 1 PR `proto-registry`, 2 PR `npm-packages` (une automatique, une manuelle) | Un cycle par fonction | Chaque cycle impose le STOP, la publication et le déverrouillage |
-| ADR-4 | Autorisation du partage écrite dans Redis par `ws-service`, sur appel interne de la gateway | La gateway écrit Redis directement (option B initiale) | La `NetworkPolicy` de la gateway n'autorise pas Redis en production ([04](04-contrats-et-backend.md) section 9) |
-| ADR-5 | Audience du partage : l'organisateur seul, via la room utilisateur existante | Rooms par événement dès la V1 | Une seule personne reçoit : `notifyUser` suffit. Les rooms par événement servent quand l'audience s'élargit (P5) |
-| ADR-6 | Pas de partage de position entre inconnus | Carte publique des participants | Risque de suivi d'une personne ; donnée personnelle (`AGENTS.md` section 6) |
-| ADR-7 | Arrivée détectée par le client sur sa position brute (jamais envoyée), repli serveur à 150 m | Arrivée à 50 m calculée par `ws-service` | Le serveur ne reçoit qu'une position arrondie (cellule d'environ 110 m sur 73 m à Paris) : un seuil de 50 m peut ne jamais se déclencher |
-| ADR-8 | Endpoint interne de `ws-service` protégé par le jeton interne **lié** à l'utilisateur concerné (`token.id === userId`), sur un chemin hors `/socket.io` | Jeton interne valide seul | `signInternal` signe une identité utilisateur, et ces jetons circulent dans toutes les métadonnées gRPC ([04](04-contrats-et-backend.md) section 7) |
+| ADR-1 | Filter "live" on dates on the client (existing `isEventLive`, plus `end > now`, state other than `CANCELLED` and `FINISHED`) | Filter on `IN_PROGRESS` alone | No automatic transition starts an event ([01](01-etat-des-lieux.md) section 4) |
+| ADR-2 | Route from pedestrian OSRM called from the app | OpenRouteService, deep link to Apple Maps or Google Maps | No key or secret, route drawn in the app, front end not deployed (demo). `router.project-osrm.org` ignores the pedestrian profile |
+| ADR-3 | A single contract cycle: 1 `proto-registry` PR, 2 `npm-packages` PRs (one automatic, one manual) | One cycle per feature | Each cycle requires the STOP, the publication and the unlock |
+| ADR-4 | Sharing authorization written to Redis by `ws-service`, on an internal call from the gateway | The gateway writes to Redis directly (initial option B) | The gateway `NetworkPolicy` does not allow Redis in production ([04](04-contrats-et-backend.md) section 9) |
+| ADR-5 | Sharing audience: the organizer only, through the existing user room | Per-event rooms from V1 | Only one person receives: `notifyUser` is enough. Per-event rooms are useful when the audience grows (P5) |
+| ADR-6 | No position sharing between strangers | Public map of participants | Risk of tracking a person; personal data (`AGENTS.md` section 6) |
+| ADR-7 | Arrival detected by the client on its raw position (never sent), server fallback at 150 m | Arrival at 50 m computed by `ws-service` | The server only receives a rounded position (a cell of about 110 m by 73 m in Paris): a 50 m threshold might never trigger |
+| ADR-8 | Internal `ws-service` endpoint protected by the internal token **bound** to the user concerned (`token.id === userId`), on a path outside `/socket.io` | Any valid internal token | `signInternal` signs a user identity, and these tokens travel in all gRPC metadata ([04](04-contrats-et-backend.md) section 7) |

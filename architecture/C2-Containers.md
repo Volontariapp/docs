@@ -1,205 +1,198 @@
-# C2 - Containers (L'Intérieur de la Boîte Noire)
+# C2 - Containers (Inside the Black Box)
 
-Le niveau "Containers" décompose le backend Volontariapp en ses principales briques d'infrastructure et d'exécution. 
+The "Containers" level breaks the Volontariapp backend down into its main infrastructure and runtime building blocks.
 
-L'architecture est fondamentalement basée sur un modèle de **Microservices Hautement Découplés** combiné à une approche **Event-Driven**. Pour garantir la résilience, chaque domaine (ex: User, Event, Post) possède sa propre pile d'exécution isolée, mais partage un bus de messagerie commun.
+The architecture combines **loosely coupled microservices** with an **event-driven** approach. Each domain (for example user, event, post) has its own isolated runtime stack, and all domains share a common message bus.
 
-## Le Paradigme : "Isolé" vs "Partagé"
+## The Paradigm: "Isolated" vs "Shared"
 
-Une des règles d'or de l'architecture Volontariapp est la distinction entre ce qui appartient en propre à un domaine (Isolé) et ce qui sert de liant à la plateforme (Partagé).
+A core rule of the Volontariapp architecture is the distinction between what a domain owns (isolated) and what binds the platform together (shared).
 
-### 1. Le Périmètre Isolé (L'Anatomie Type d'un Domaine)
-À l'exception de quelques cas particuliers, tous les domaines métiers standards possèdent une pile d'exécution standardisée et **totalement isolée** (ils ont leur propre dépôt Git, leur propre processus Node.js, et ne partagent pas leur mémoire ni leur base de données). Six domaines suivent ce modèle : `user`, `event`, `post`, `social`, `storage` et `ranking`. Pour un domaine `<d>`, la pile comprend :
-- **Le Microservice API (`ms-<d>`)** : Expose des contrats gRPC, exécute la logique métier.
-- **La Base de Données (PostgreSQL)** : Chaque domaine possède sa propre base relationnelle.
-- **L'Outbox Runner (`outbox-<d>`, dépôt `outbox-runners`)** : Un daemon Lean Node.js qui extrait les événements métier persistés de la base de données.
-- **Les Workers (`worker-<d>`, dépôt `workers-runners`)** : Exécutent les tâches asynchrones lourdes spécifiques au domaine.
-- **Les Post-Processors (`post-processor-<d>`, dépôt `post-processors-runner`)** : Consomment les Redis Streams pour finaliser les Sagas ou le nettoyage.
+### 1. The isolated scope (anatomy of a domain)
+Apart from a few special cases, every business domain has a standardized and **fully isolated** runtime stack: its own Git repository, its own Node.js process, and no shared memory or database. Six domains follow this model: `user`, `event`, `post`, `social`, `storage` and `ranking`. For a domain `<d>`, the stack contains:
+- **The API microservice (`ms-<d>`)**: exposes gRPC contracts and runs the business logic.
+- **The database (PostgreSQL)**: each domain has its own relational database.
+- **The outbox runner (`outbox-<d>`, repository `outbox-runners`)**: a lightweight Node.js daemon that pushes the jobs and events persisted in the database to Redis.
+- **The worker (`worker-<d>`, repository `workers-runners`)**: runs the domain's heavy asynchronous tasks (BullMQ jobs).
+- **The post-processor (`post-processor-<d>`, repository `post-processors-runner`)**: consumes Redis Streams to complete sagas or clean up.
 
-**Les Exceptions (Domaines Spécifiques) :**
-- **Le Domaine Social (`ms-social`)** : Possède exactement la même structure (Postgres, Outbox, Workers, Post-Processors), mais intègre **en plus** une base de données **Neo4j** propre pour les algorithmes de graphe (abonnements, participations, recommandations).
-- **Le Domaine Storage (`ms-storage`)** : Même structure standard, avec en plus un stockage objet **S3** (MinIO) et un scanner antivirus **ClamAV** (`clamd`). `ms-storage` est le seul propriétaire des fichiers : les autres domaines ne manipulent que des `file_id`. Le client envoie les octets directement sur S3 via une URL signée, dans un bucket privé de quarantaine ; `worker-storage` exécute le scan, puis le fichier est publié. Détail : [Stockage de fichiers](../stockage-fichiers/README.md).
-- **Le Domaine Ranking (`ms-ranking`)** : Même structure standard. Il calcule en arrière-plan un classement personnalisé des événements et des posts (score structurel, scoreur sémantique optionnel **Jev** de TypeSafe AI, activable par `RANKING_JEV_ENABLED`). Le chemin de lecture ne fait aucun appel sortant : tous les appels vers les autres services sont faits par `worker-ranking`. Détail : [Classement personnalisé](../matching/README.md).
-- **Le Domaine WebSocket (`ws-service`)** : Possède sa propre base PostgreSQL et son `outbox-ws`. En revanche, il n'a **pas** de Workers et pas de Post-Processors externes. Il possède un **Redis Dédié** (`db_redis_ws`) en plus du Redis partagé, exclusivement pour gérer le state de ses sessions éphémères.
+**Exceptions (specific domains):**
+- **Social domain (`ms-social`)**: same structure (PostgreSQL, outbox, worker, post-processor), plus its own **Neo4j** database for graph data (follows, participations, recommendations).
+- **Storage domain (`ms-storage`)**: same standard structure, plus **S3** object storage (MinIO) and the **ClamAV** antivirus scanner (`clamd`). `ms-storage` is the sole owner of files: other domains only handle `file_id` values. The client sends the bytes directly to S3 through a signed URL, into a private quarantine bucket; `worker-storage` runs the scan, then the file is published. A Kubernetes `CronJob` (`ms-storage-purge`) periodically writes a `storage.cleanup_files` job that `worker-storage` executes. Details: [File storage](../stockage-fichiers/README.md).
+- **Ranking domain (`ms-ranking`)**: same standard structure. It computes, in the background, a personalized ranking of events and posts (structural score plus the optional **Jev** semantic scorer from TypeSafe AI, enabled by `RANKING_JEV_ENABLED`). The read path makes no outbound calls: every call to other services is made by `worker-ranking`. Details: [Personalized ranking](../matching/README.md).
+- **WebSocket domain (`ws-service`)**: has its own PostgreSQL database (scatter-gather state) and its own `outbox-ws`. It has **no** worker and no external post-processor: it consumes Redis Streams itself. It also has a **dedicated Redis** (`db_redis_ws`) in addition to the shared Redis, used for its ephemeral session state.
 
-### 2. Le Périmètre Partagé
-Ces composants sont l'infrastructure commune qui permet aux domaines de communiquer sans couplage fort :
-- **Redis (Shared)** : Le courtier de messages principal. Il est le seul élément d'infrastructure de données partagé. Il héberge les files d'attente **BullMQ** (pour les Workers) et les **Redis Streams** (pour l'Event-Driven / Post-Processors).
-- **Le code métier (`domain_npm`)** : Hébergé dans le monorepo `npm-packages`, il garantit que tous les services isolés d'un même domaine parlent le même langage métier (Entités, Value Objects). Les domaines publiés sont `domain-user`, `domain-event`, `domain-post`, `domain-social`, `domain-storage` et `domain-ranking`.
-- **L'observabilité** : Chaque service exporte ses traces via OpenTelemetry (collecteur OTel) vers Datadog ; Jaeger est disponible en local. Les logs passent par `@volontariapp/logger`, qui masque les données personnelles et injecte les identifiants de trace.
+### 2. The shared scope
+These components are the common infrastructure that lets domains communicate without tight coupling:
+- **Redis (shared)**: the main message broker and the only shared data infrastructure. It hosts the **BullMQ** queues (for workers) and the **Redis Streams** (for events and post-processors).
+- **Business code (`domain_npm`)**: hosted in the `npm-packages` monorepo, it ensures that all isolated services of a domain speak the same business language (entities, value objects, repositories). The published domains are `domain-user`, `domain-event`, `domain-post`, `domain-social`, `domain-storage` and `domain-ranking`.
+- **Observability**: in the cluster, each service exports its traces over OTLP to the Datadog agent; locally, `ci-tools/docker-compose.yml` provides an OpenTelemetry collector, Jaeger and a Datadog agent. Logs go through `@volontariapp/logger`, which masks personal data and injects trace identifiers.
 
-## Diagramme des Containers (C2)
+## Container Diagram (C2)
 ```mermaid
 flowchart TD
-    user(["Client Mobile (nativapp)"])
+    user(["Mobile client (nativapp)"])
 
-    subgraph backend ["Backend Volontariapp"]
+    subgraph backend ["Volontariapp backend"]
 
         api_gateway["API Gateway (NestJS)"]
 
-        subgraph ws_domain ["Domaine WebSocket (Exception)"]
+        subgraph ws_domain ["WebSocket domain (exception)"]
             ws_service["WS Service (Socket.io)"]
-            outbox_ws["Outbox Runner"]
+            outbox_ws["Outbox runner"]
             db_pg_ws[("PostgreSQL")]
-            db_redis_ws[("Redis (Dedicated WS)")]
+            db_redis_ws[("Redis (dedicated WS)")]
         end
 
-        subgraph domain_std ["Domaines Standards (user, event, post, ranking)"]
-            ms_std["Microservice API (gRPC)"]
-            outbox_std["Outbox Runner"]
+        subgraph domain_std ["Standard domains (user, event, post, ranking)"]
+            ms_std["API microservice (gRPC)"]
+            outbox_std["Outbox runner"]
             worker_std["Workers"]
-            pp_std["Post-Processors"]
+            pp_std["Post-processors"]
             db_pg_std[("PostgreSQL")]
         end
 
-        subgraph domain_social ["Domaine Social (Exception)"]
-            ms_social["Microservice API (gRPC)"]
-            outbox_social["Outbox Runner"]
+        subgraph domain_social ["Social domain (exception)"]
+            ms_social["API microservice (gRPC)"]
+            outbox_social["Outbox runner"]
             worker_social["Workers"]
-            pp_social["Post-Processors"]
+            pp_social["Post-processors"]
             db_pg_social[("PostgreSQL")]
             db_neo4j[("Neo4j")]
         end
 
-        subgraph domain_storage ["Domaine Storage (Exception)"]
-            ms_storage["Microservice API (gRPC)"]
-            outbox_storage["Outbox Runner"]
-            worker_storage["Workers (scan)"]
-            pp_storage["Post-Processors"]
+        subgraph domain_storage ["Storage domain (exception)"]
+            ms_storage["API microservice (gRPC)"]
+            outbox_storage["Outbox runner"]
+            worker_storage["Workers (scan, purge)"]
+            pp_storage["Post-processors"]
             db_pg_storage[("PostgreSQL")]
             s3[("S3 / MinIO")]
             clamd["ClamAV"]
         end
 
-        subgraph shared_infra ["Infrastructure Partagée"]
-            db_redis[("Redis (Shared Pub/Sub & Queues)")]
+        subgraph shared_infra ["Shared infrastructure"]
+            db_redis[("Redis (shared streams and queues)")]
         end
 
-        %% --- Alignement forcé vers le bas ---
+        %% --- Force vertical alignment ---
         db_pg_ws ~~~ db_redis
         db_pg_std ~~~ db_redis
         db_neo4j ~~~ db_redis
         db_pg_storage ~~~ db_redis
     end
 
-    jev["Jev (TypeSafe AI, scoreur sémantique)"]
+    jev["Jev (TypeSafe AI, semantic scorer)"]
 
-    %% --- 1. Trafic Entrant ---
-    user -- "HTTPS & WSS" --> api_gateway
-    user -- "Upload direct (URL signée)" --> s3
+    %% --- 1. Inbound traffic ---
+    user -- "HTTPS and WSS" --> api_gateway
+    user -- "Direct upload (signed URL)" --> s3
 
-    %% --- 2. Routage Interne (Gateway) ---
-    api_gateway -- "WSS (Proxy)" --> ws_service
+    %% --- 2. Internal routing (gateway) ---
+    api_gateway -- "WSS (proxy)" --> ws_service
     api_gateway -- "gRPC" --> ms_std
     api_gateway -- "gRPC" --> ms_social
     api_gateway -- "gRPC" --> ms_storage
 
-    %% --- 3. Persistance Isolée (Top-Down) ---
-    ws_service -- "Transaction ACID" --> db_pg_ws
-    ws_service -- "Stockage Sessions" --> db_redis_ws
-    ms_std -- "Transaction ACID" --> db_pg_std
-    ms_social -- "Transaction ACID" --> db_pg_social
-    ms_social -- "Cypher Queries" --> db_neo4j
-    ms_storage -- "Transaction ACID" --> db_pg_storage
-    worker_storage -- "Lecture / scan" --> s3
+    %% --- 3. Isolated persistence (top-down) ---
+    ws_service -- "ACID transaction" --> db_pg_ws
+    ws_service -- "Session storage" --> db_redis_ws
+    ms_std -- "ACID transaction" --> db_pg_std
+    ms_social -- "ACID transaction" --> db_pg_social
+    ms_social -- "Cypher queries" --> db_neo4j
+    ms_storage -- "ACID transaction" --> db_pg_storage
+    worker_storage -- "Read / scan" --> s3
     worker_storage -- "Scan" --> clamd
-    worker_std -- "Scoring sémantique (ranking)" --> jev
+    worker_std -- "Semantic scoring (ranking)" --> jev
 
-    %% --- 4. Outbox Polling (Local) ---
-    outbox_ws -. "Poll Events" .-> db_pg_ws
-    outbox_std -. "Poll Jobs | Events" .-> db_pg_std
-    outbox_social -. "Poll Jobs | Events" .-> db_pg_social
-    outbox_storage -. "Poll Jobs | Events" .-> db_pg_storage
+    %% --- 4. Outbox polling (local) ---
+    outbox_ws -. "Poll events" .-> db_pg_ws
+    outbox_std -. "Poll jobs | events" .-> db_pg_std
+    outbox_social -. "Poll jobs | events" .-> db_pg_social
+    outbox_storage -. "Poll jobs | events" .-> db_pg_storage
 
-    %% --- 5. Bus de Messages Partagé (Redis) ---
-    outbox_ws -- "Push Events" --> db_redis
-    outbox_std -- "Push Jobs | Events" --> db_redis
-    outbox_social -- "Push Jobs | Events" --> db_redis
-    outbox_storage -- "Push Jobs | Events" --> db_redis
+    %% --- 5. Shared message bus (Redis) ---
+    outbox_ws -- "Push events" --> db_redis
+    outbox_std -- "Push jobs | events" --> db_redis
+    outbox_social -- "Push jobs | events" --> db_redis
+    outbox_storage -- "Push jobs | events" --> db_redis
 
-    ws_service -- "Consomme Streams" --> db_redis
-    worker_std -- "Pull Jobs" --> db_redis
-    pp_std -- "Consomme Streams" --> db_redis
-    worker_social -- "Pull Jobs" --> db_redis
-    pp_social -- "Consomme Streams" --> db_redis
-    worker_storage -- "Pull Jobs" --> db_redis
-    pp_storage -- "Consomme Streams" --> db_redis
+    ws_service -- "Consumes streams" --> db_redis
+    worker_std -- "Pull jobs" --> db_redis
+    pp_std -- "Consumes streams" --> db_redis
+    worker_social -- "Pull jobs" --> db_redis
+    pp_social -- "Consumes streams" --> db_redis
+    worker_storage -- "Pull jobs" --> db_redis
+    pp_storage -- "Consumes streams" --> db_redis
 ```
 
-## Le Rôle de l'API Gateway : Gardien du Temple
+## The Role of the API Gateway
 
-L'**API Gateway** est le seul composant exposé sur Internet (via l'Ingress Kubernetes). 
-Son rôle est de protéger le système interne en gérant deux flux principaux :
+The **API Gateway** is the only application component exposed to the Internet (through the Kubernetes ingress).
+It protects the internal system by handling two main flows:
 
-### 1. La Communication Synchrone (HTTP -> gRPC)
-1. Il intercepte le Token JWT (fourni par Auth0, Firebase ou un provider interne).
-2. Il valide l'authentification et génère un **Token Interne** signé, injecté dans les headers gRPC.
-3. Il route la requête vers le bon Microservice (`ms-user`, `ms-event`, etc.) via **gRPC**.
+### 1. Synchronous communication (HTTP to gRPC)
+1. It reads the access token: an RS256 JWT issued at login by `ms-user` (`AuthService` in `@volontariapp/domain-user`, signing through `@volontariapp/auth`) and verified by the gateway. No third-party identity provider was found in `api-gateway/src`.
+2. It validates authentication and creates a signed **internal token**, attached to the gRPC metadata (`x-internal-token`).
+3. It routes the request to the right microservice (`ms-user`, `ms-event`, and so on) over **gRPC**.
 
-### 2. Le Proxy WebSocket (WS -> WS)
-Le `ws-service` n'est pas exposé directement sur Internet. 
-1. L'API Gateway intercepte les requêtes d'upgrade WebSocket (vers `/socket.io`).
-2. Il valide le Token d'accès (JWT).
-3. S'il est valide, il génère un **Token Interne** qu'il injecte dans les headers de la requête proxy (`x-internal-token`).
-4. Il transfère (proxy) la connexion TCP vers le `ws-service`.
+### 2. The WebSocket proxy (WS to WS)
+`ws-service` is not exposed directly to the Internet.
+1. The API Gateway intercepts WebSocket upgrade requests (to `/socket.io`, or `/api/v1/socket.io`).
+2. It validates the access token (JWT).
+3. If it is valid, it creates an **internal token** and adds it to the proxied request headers (`x-internal-token`).
+4. It proxies the connection to `ws-service`.
 
 > [!NOTE]
-> Le `ws-service` délègue ainsi la complexité de l'authentification OAuth à la Gateway. Il n'a plus qu'à vérifier cryptographiquement le "Token Interne" (extrêmement rapide, sans appel BDD) pour autoriser le client et tracker sa socket. Les appels gRPC fonctionnent sur le même principe.
+> `ws-service` therefore leaves user authentication to the gateway. It only has to verify the internal token cryptographically (no database call) to authorize the client and track its socket. gRPC calls work on the same principle.
 
 ---
 
-## Matrice Réseau & Ports Internes Standards
+## Network Matrix and Internal Ports
 
-La communication interne entre pods respecte une cartographie de ports stricte, renforcée par des Network Policies :
+Pod-to-pod communication follows a fixed port map, enforced by Network Policies:
 
-| Service / Composant | Protocole | Port Interne | Description & Rôle |
+| Service / component | Protocol | Internal port | Description and role |
 | :--- | :--- | :--- | :--- |
-| **Traefik Ingress** | HTTP / HTTPS | `80` / `443` | Reverse proxy d'entrée unique (TLS Cloudflare). |
-| **API Gateway** | HTTP / WSS | `3000` | Port d'écoute du pod Gateway (en amont de Traefik). |
-| **Microservices Métiers** | gRPC | `3000` | Communication RPC binaire inter-services (Protobuf). |
-| **Bases PostgreSQL** | TCP / SQL | `5432` | 1 instance/base dédiée et isolée par microservice. |
-| **Neo4j (ms-social)** | Bolt | `7687` | Port de connexion binaire Cypher pour le graphe social. |
-| **Redis (Partagé & WS)** | Redis Protocol | `6379` | Broker Streams, files BullMQ et adaptateur Pub/Sub. |
-| **mcp-meta-indexer** | HTTP (SSE) | `3000` | Serveur MCP distant sur le cluster pour les agents IA. |
+| **Traefik ingress** | HTTP / HTTPS | `80` / `443` | Single entry reverse proxy (Cloudflare TLS). |
+| **API Gateway** | HTTP / WSS | `3000` | Listening port of the gateway pod (behind Traefik). |
+| **Business microservices** | gRPC | `3000` | Binary RPC between services (Protobuf). Each service also has an HTTP port (`PORT`) for health checks. |
+| **PostgreSQL databases** | TCP / SQL | `5432` | One dedicated, isolated database per microservice. |
+| **Neo4j (ms-social)** | Bolt | `7687` | Binary Cypher connection for the social graph. |
+| **Redis (shared and WS)** | Redis protocol | `6379` | Streams broker, BullMQ queues and Pub/Sub adapter. |
 
-### Ports de développement local
+### Local development ports
 
-En local (`ci-tools/docker-compose.yml` et fichiers `config/default.config.json`), chaque service garde un port HTTP de santé (`/health`) et un port gRPC distincts :
+Locally (`ci-tools/docker-compose.yml` and the `config/default.config.json` files), each service keeps a separate HTTP health port (`/health`) and gRPC port:
 
 | Service | HTTP `/health` | gRPC | PostgreSQL (docker-compose) |
 | :--- | :--- | :--- | :--- |
+| `api-gateway` | `3000` | not applicable (HTTP) | not applicable |
 | `ms-user` | `3001` | `5001` | `5432` |
 | `ms-post` | `3002` | `5002` | `5433` |
 | `ms-event` | `3003` | `5003` | `5434` |
 | `ms-social` | `3004` | `5004` | `5435` (Neo4j Bolt `7687`) |
-| `ws-service` | `3005` | non applicable (WebSocket) | `5436` (Redis dédié `6380`) |
+| `ws-service` | `3005` | not applicable (WebSocket) | `5436` (dedicated Redis `6380`) |
 | `ms-storage` | `3006` | `5006` | `5437` |
 | `ms-ranking` | `3007` | `5007` | `5438` |
 
-Dans le cluster, les services gRPC sont exposés par un `Service` ClusterIP sur le port `80` (ex. `ms-ranking:80`, utilisé par `MS_RANKING_URL`) ; la matrice ci-dessus décrit la cartographie interne.
+In the cluster, each gRPC service is exposed by a ClusterIP `Service` on port `80` (target port `3000`). `ms-user`, `ms-post`, `ms-event` and `ms-social` also have a headless `Service`: the gateway and the other services call them at `<service>-headless:3000` so that gRPC connections are spread across replicas, while `ms-storage`, `ms-ranking` and `ws-service` are called at `<service>:80` (see the `MS_*_URL` variables in `deploy/apps/base/api-gateway/deployment.yaml`).
 
 ---
 
-## Dimensionnement & Quotas Kubernetes des Pods
+## Kubernetes Resource Requests and Limits
 
-Afin de garantir une allocation prédictive des ressources sur le cluster K3s et d'empêcher tout épuisement de mémoire (OOMKilled) :
-
-| Type de Composant | CPU Requests | CPU Limits | Memory Requests | Memory Limits |
-| :--- | :--- | :--- | :--- | :--- |
-| **API Gateway** | `50m` | `200m` | `64Mi` | `128Mi` |
-| **Microservices gRPC** | `100m` | `500m` | `128Mi` | `256Mi` |
-| **Runners (Outbox / Workers)** | `50m` | `200m` | `64Mi` | `128Mi` |
-| **Serveur mcp-meta-indexer** | `50m` | `200m` | `128Mi` | `256Mi` |
+CPU and memory requests and limits are set per container in the `deploy` repository (`apps/base/<service>/deployment*.yaml`). They are tuned from load test measurements and differ by component (for example, the API Gateway and microservice API containers request `250m` CPU and `128Mi` memory, while the `ms-user` outbox runner requests `10m` and `32Mi`). Refer to the manifests for current values rather than to a copy in this document.
 
 ---
 
-## Sécurité & Moindre Privilège : Le Token Interne (`INTERNAL TOKEN`)
+## Security and Least Privilege: the Internal Token
 
-Pour interdire formellement tout contournement de l'API Gateway et garantir la propagation sécurisée de l'identité :
-1. **Zéro accès externe direct :** Aucun microservice (`ms-user`, `ms-event`, etc.) n'est accessible depuis l'extérieur du cluster. Seule l'API Gateway possède une route Ingress.
-2. **Génération du Token Interne :** Dès qu'une requête HTTP/REST ou WSS arrive à la Gateway, celle-ci valide le jeton de session JWT (Auth0/Firebase/interne) et génère un jeton interne chiffré et signé (`INTERNAL_TOKEN`).
-3. **Contenu du Jeton :** Il intègre l'identifiant utilisateur vérifié (`userId`), ses rôles, ses permissions fines et un identifiant de corrélation (`correlationId`).
-4. **Validation côté Microservice :** Les microservices gRPC vérifient cryptographiquement ce jeton dans leurs interceptors NestJS. **Toute requête gRPC dépourvue d'un `INTERNAL_TOKEN` valide est rejetée immédiatement** avec un statut gRPC `UNAUTHENTICATED`.
+To prevent any bypass of the API Gateway and to propagate identity securely:
+1. **No direct external access:** no microservice (`ms-user`, `ms-event`, and so on) is reachable from outside the cluster. Only the API Gateway has an ingress route.
+2. **Internal token creation:** when an HTTP/REST or WSS request reaches the gateway, it validates the session JWT and creates an internal token, a JWT signed with RS256 (`signInternal` in `@volontariapp/auth`). When the reuse window is configured (`internalTokenReuseSeconds`), the same internal token is returned for the same identity during that window instead of being signed again.
+3. **Token content:** the verified user identifier (`id`) and role (`role`), plus standard JWT claims (`jti`, `iat`, `exp`).
+4. **Validation in the microservice:** gRPC controllers verify the token with the NestJS `GrpcInternalGuard` (`@volontariapp/auth`). A request without a token, or with an invalid one, is rejected with an unauthorized error (`MISSING_INTERNAL_TOKEN` or `INVALID_INTERNAL_TOKEN`). The guard is applied per controller method with `@UseGuards(GrpcInternalGuard)`, so each new RPC must declare it.
 
 > [!TIP]
-> La communication entre l'API Gateway et les Microservices est **synchrone** et ultra-rapide (gRPC). Cependant, dès qu'un Microservice reçoit la requête, il ne fait qu'une validation métier rapide et une insertion en base de données, avant de répondre immédiatement au Gateway. Tout le reste du travail "lourd" est délégué à la tuyauterie asynchrone détaillée dans le niveau **C3**.
+> Communication between the API Gateway and the microservices is **synchronous** (gRPC). When a microservice receives a request, it only performs fast business validation and a database write (with its outbox row), then answers the gateway. The heavy work is delegated to the asynchronous pipeline described at level **C3**.

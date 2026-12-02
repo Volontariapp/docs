@@ -1,113 +1,113 @@
-# Suppression de compte : événements, organisateur et participants
+# Account Deletion: Events, Organizer and Participants
 
 > [!NOTE]
-> **Statut : proposition de conception, rien n'est implémenté (revérifié le 2026-10-28 : `post-processor-event` appelle toujours `deleteAllByOrganizerWithEventDeleted`, aucun transfert d'organisateur trouvé dans `messaging`, `domain-event` ni `domain-social`).** La suppression de compte en deux temps elle-même (`PENDING_DELETION`, fan-out de `user.deleted`, gather) est implémentée : voir la skill `volontariapp-user-account-deletion` et [Fan-out des streams](../post-processors/01-fan-out-streams-user-deleted.md). Les règles de la section 3 viennent du Lead Dev. Les faits de la section 2 sont vérifiés dans le code (références `fichier:ligne`). Les points de la section 4 sont des questions ouvertes, avec une recommandation quand il y en a une.
+> **Status: design proposal, nothing is implemented (re-checked on 2026-12-02: `post-processor-event` still calls `deleteAllByOrganizerWithEventDeleted`, and no organizer transfer was found in `messaging`, `domain-event` or `domain-social`).** The two-step account deletion itself (`PENDING_DELETION`, fan-out of `user.deleted`, gather) is implemented: see the `volontariapp-user-account-deletion` skill and [Stream fan-out](../post-processors/01-fan-out-streams-user-deleted.md). The rules in section 3 come from the Lead Dev. The facts in section 2 are verified in the code (`file:line` references). The points in section 4 are open questions, with a recommendation when there is one.
 
 ---
 
-## 1. Contexte
+## 1. Context
 
-Deux sujets se rejoignent ici :
+Two topics meet here:
 
-1. **Le crédit du score d'impact** à la fin d'un événement (`ImpactScoreCrediter`, table `impact_score_credits`) échoue sur une clé étrangère si un participant n'existe plus dans `users`.
-2. **Le sort des événements** quand leur organisateur supprime son compte : aujourd'hui ils disparaissent, même avec des participants.
+1. **Crediting the impact score** at the end of an event (`ImpactScoreCrediter`, table `impact_score_credits`) fails on a foreign key if a participant no longer exists in `users`.
+2. **What happens to events** when their organizer deletes their account: today they disappear, even when they have participants.
 
-Le Lead Dev propose une règle simple pour les deux cas (section 3).
+The Lead Dev proposes a simple rule for both cases (section 3).
 
 ---
 
-## 2. Comportement actuel (faits vérifiés)
+## 2. Current behavior (verified facts)
 
-| Cas | Comportement aujourd'hui | Source |
+| Case | Behavior today | Source |
 | :--- | :--- | :--- |
-| **Organisateur supprime son compte, côté `ms-event`** | Tous ses événements sont supprimés, sans regarder les participants, et `event.deleted` est ré-émis pour chacun. | `UserDeletedPostProcessor` (`post-processor-event/src/post-processors/user-deleted.post-processor.ts`) appelle `deleteAllByOrganizerWithEventDeleted` (`domain-event/src/repositories/postgres-event.repository.ts`) |
-| **Organisateur supprime son compte, côté `ms-social`** | Les `SocialEvent` qu'il a créés (relation `CREATED`) sont supprimés avec `DETACH DELETE`, ce qui efface aussi les relations `PARTICIPATE` de ces événements. | `purgeUser`, `domain-social/src/repositories/neo4j-social-user.repository.ts:44-57` |
-| **Participant supprime son compte** | Son nœud `SocialUser` est supprimé avec `DETACH DELETE`, donc ses relations `PARTICIPATE` et `WISH_TO_PARTICIPATE` disparaissent. Le lien participant/événement est donc déjà coupé dans `ms-social`. | même fonction `purgeUser`, types de relations dans `neo4j-participation.repository.ts:95,128` |
-| **Compteur `currentParticipants`** | Déclaré sur l'événement, mais aucun site d'écriture trouvé dans `ms-event`, `ms-social`, `post-processors-runner`, `domain-event` et `domain-social`. Non déterminé pour les autres racines (`ws-service`, runners outbox et workers, `nativapp`). | `domain-event/src/entities/event.entity.ts:20` |
-| **Moment où la ligne `users` disparaît** | Seulement à la fin du gather `user.deleted`, donc après la purge des autres services. | skill `volontariapp-user-account-deletion`, règle sur `finalizeDeletion` (non relu dans le code pour ce document) |
+| **Organizer deletes their account, `ms-event` side** | All their events are deleted, regardless of participants, and `event.deleted` is re-emitted for each one. | `UserDeletedPostProcessor` (`post-processor-event/src/post-processors/user-deleted.post-processor.ts`) calls `deleteAllByOrganizerWithEventDeleted` (`domain-event/src/repositories/postgres-event.repository.ts`) |
+| **Organizer deletes their account, `ms-social` side** | The `SocialEvent` nodes they created (`CREATED` relationship) are deleted with `DETACH DELETE`, which also removes the `PARTICIPATE` relationships of these events. | `purgeUser`, `domain-social/src/repositories/neo4j-social-user.repository.ts:44-56` |
+| **Participant deletes their account** | Their `SocialUser` node is deleted with `DETACH DELETE`, so their `PARTICIPATE` and `WISH_TO_PARTICIPATE` relationships disappear. The participant/event link is therefore already cut in `ms-social`. | same `purgeUser` function, relationship types in `neo4j-participation.repository.ts:99,145` |
+| **`currentParticipants` counter** | Declared on the event, but no write site found in `ms-event`, `ms-social`, `post-processors-runner`, `domain-event` and `domain-social`. Not determined for the other roots (`ws-service`, outbox and worker runners, `nativapp`). | `domain-event/src/entities/event.entity.ts:20` |
+| **When the `users` row disappears** | Only at the end of the `user.deleted` gather, so after the other services have purged. | `volontariapp-user-account-deletion` skill, rule on `finalizeDeletion` (not re-read in the code for this document) |
 
-### Conséquence pour le crédit du score
+### Consequence for the score credit
 
-Comme un participant supprimé est retiré de `ms-social` avant la suppression de sa ligne `users`, il n'apparaît normalement plus dans la liste de participants lue par `pp-user`. L'échec de clé étrangère reste possible dans une **fenêtre de course** : `pp-user` lit la liste des participants, puis la ligne `users` est supprimée avant la transaction de crédit.
+Since a deleted participant is removed from `ms-social` before their `users` row is deleted, they should no longer appear in the participant list read by `pp-user`. The foreign key failure remains possible in a **race window**: `pp-user` reads the participant list, then the `users` row is deleted before the credit transaction.
 
-Dans ce cas, la transaction échoue, le message est relancé puis part en DLQ. Les participants listés avant celui qui échoue sont déjà crédités (chaque participant a sa transaction), ceux listés après ne le sont pas. `BadgeEvaluator` a le même comportement, car son insertion de déduplication `badge_progress_events` a aussi une clé étrangère vers `users`.
+In that case, the transaction fails, the message is retried and then goes to the DLQ. Participants listed before the failing one are already credited (each participant has its own transaction); those listed after are not. `BadgeEvaluator` behaves the same way, because its `badge_progress_events` deduplication insert also has a foreign key to `users`.
 
 ---
 
-## 3. Règles proposées
+## 3. Proposed rules
 
-| # | Situation | Règle |
+| # | Situation | Rule |
 | :--- | :--- | :--- |
-| R1 | Un **participant** supprime son compte | On coupe seulement le lien entre lui et l'événement dans `ms-social`. L'événement continue. |
-| R2 | L'**organisateur** supprime son compte et **aucun autre participant** n'est inscrit | L'événement est supprimé (comportement actuel). |
-| R3 | L'**organisateur** supprime son compte et **au moins un autre participant** est inscrit | Un nouvel organisateur est élu parmi ces participants. L'événement est conservé. |
+| R1 | A **participant** deletes their account | Only the link between them and the event is cut in `ms-social`. The event goes on. |
+| R2 | The **organizer** deletes their account and **no other participant** is registered | The event is deleted (current behavior). |
+| R3 | The **organizer** deletes their account and **at least one other participant** is registered | A new organizer is elected among these participants. The event is kept. |
 
-R1 est déjà vraie dans `ms-social` (section 2). Il reste à confirmer qu'aucune autre trace du participant ne subsiste côté `ms-event`.
+R1 already holds in `ms-social` (section 2). It remains to confirm that no other trace of the participant is left on the `ms-event` side.
 
-R2 et R3 changent le comportement actuel : aujourd'hui l'événement est supprimé dans tous les cas.
+R2 and R3 change the current behavior: today the event is deleted in every case.
 
 ---
 
-## 4. Points à trancher avant d'implémenter
+## 4. Points to settle before implementing
 
-### 4.1 Qui décide, et dans quel ordre
+### 4.1 Who decides, and in which order
 
-`ms-social` possède la liste des participants, `ms-event` possède `organizer_id`. Les consommateurs de `user.deleted` (`post-processor-event`, `-social`, `-post`, `-storage`) tournent en parallèle et de façon indépendante.
+`ms-social` owns the participant list, `ms-event` owns `organizer_id`. The `user.deleted` consumers (`post-processor-event`, `-social`, `-post`, `-storage`) run in parallel and independently.
 
-Aujourd'hui `purgeUser` supprime les `SocialEvent` créés par l'utilisateur et efface leurs participations. Si ce processor passe avant que l'élection ait eu lieu, les participants à élire n'existent plus. La purge sociale doit donc être modifiée **en même temps** que `ms-event`, sinon R3 est impossible.
+Today `purgeUser` deletes the `SocialEvent` nodes created by the user and removes their participations. If this processor runs before the election has taken place, the participants to elect no longer exist. The social purge must therefore be changed **at the same time** as `ms-event`, otherwise R3 is impossible.
 
-Deux options :
+Two options:
 
-- **A.** `ms-social` élit (il a la liste), re-pointe la relation `CREATED` vers le nouvel organisateur, puis émet un événement que `ms-event` consomme pour mettre à jour `organizer_id`.
-- **B.** `ms-event` demande la liste à `ms-social` par gRPC, élit, puis demande à `ms-social` de re-pointer `CREATED`.
+- **A.** `ms-social` elects (it has the list), repoints the `CREATED` relationship to the new organizer, then emits an event that `ms-event` consumes to update `organizer_id`.
+- **B.** `ms-event` asks `ms-social` for the list over gRPC, elects, then asks `ms-social` to repoint `CREATED`.
 
-Recommandation : **A**, parce que la donnée nécessaire est locale à `ms-social` et que cela évite un appel synchrone depuis un post-processor. À valider.
+Recommendation: **A**, because the data needed is local to `ms-social` and it avoids a synchronous call from a post-processor. To be validated.
 
-### 4.2 Élection aléatoire ou déterministe
+### 4.2 Random or deterministic election
 
-Un tirage aléatoire n'est pas rejouable. Si le traitement échoue à moitié (retry, DLQ), un second passage peut désigner une autre personne, et `organizer_id` (`ms-event`) diverge de la relation `CREATED` (`ms-social`).
+A random draw cannot be replayed. If processing fails halfway (retry, DLQ), a second pass may pick another person, and `organizer_id` (`ms-event`) diverges from the `CREATED` relationship (`ms-social`).
 
-Recommandation : une règle **déterministe**, par exemple le participant inscrit depuis le plus longtemps, avec l'identifiant comme départage. Sinon, persister le choix avant d'agir et le relire au rejeu.
+Recommendation: a **deterministic** rule, for example the participant registered the longest, with the identifier as a tie-breaker. Otherwise, persist the choice before acting and read it back on replay.
 
-### 4.3 Éligibilité du candidat
+### 4.3 Candidate eligibility
 
-Un participant lui-même en `PENDING_DELETION` doit être exclu, sinon l'événement change d'organisateur puis le nouveau part à son tour. Le statut vient de `ms-user`, donc il faut un appel ou un ordre d'exécution qui le garantisse.
+A participant who is themselves in `PENDING_DELETION` must be excluded, otherwise the event changes organizer and then the new one leaves in turn. The status comes from `ms-user`, so a call or an execution order that guarantees it is needed.
 
-### 4.4 L'organisateur est-il un participant ?
+### 4.4 Is the organizer a participant?
 
-Non déterminé. À la création, le code crée la relation `CREATED` (`neo4j-participation.repository.ts:54,74`) et la relation `PARTICIPATE` est créée séparément (`:95`). La règle « aucun participant autre que lui-même » suppose qu'on sait si l'organisateur est aussi compté parmi les participants.
+Not determined. At creation, the code creates the `CREATED` relationship (`neo4j-participation.repository.ts:58,78`) and the `PARTICIPATE` relationship is created separately (`:99`). The rule "no participant other than themselves" assumes we know whether the organizer is also counted among the participants.
 
-### 4.5 Droits et consentement du nouvel organisateur
+### 4.5 Rights and consent of the new organizer
 
-Le nouvel organisateur hérite de droits d'organisation (changer l'état, modifier l'événement). Décision produit : le prévenir par WebSocket, lui laisser ou non la possibilité de refuser, et comment élire à nouveau s'il refuse.
+The new organizer inherits organizer rights (changing the state, editing the event). Product decision: notify them over WebSocket, whether to let them refuse, and how to elect again if they refuse.
 
-### 4.6 Événements terminés ou annulés
+### 4.6 Finished or cancelled events
 
-Supprimer un événement `FINISHED` n'annule ni les badges ni le score déjà crédités, car ils vivent dans `ms-user`, mais cela fait perdre l'historique. À débattre : conserver les événements `FINISHED` et `CANCELLED` en anonymisant l'organisateur, au lieu de les supprimer.
+Deleting a `FINISHED` event does not cancel the badges or the score already credited, since they live in `ms-user`, but it loses the history. To be discussed: keep `FINISHED` and `CANCELLED` events with an anonymized organizer instead of deleting them.
 
 ### 4.7 `currentParticipants`
 
-Aucun site d'écriture trouvé (section 2). Ne pas s'en servir pour décider qu'il n'y a « aucun autre participant » : utiliser la liste de `ms-social`.
+No write site found (section 2). Do not use it to decide that there is "no other participant": use the `ms-social` list.
 
-### 4.8 Badge d'organisateur
+### 4.8 Organizer badge
 
-`EVENT_HOST_COUNT_1` est attribué à la création de l'événement. Le nouvel organisateur n'en reçoit pas. À confirmer.
-
----
-
-## 5. Lien avec le crédit du score d'impact
-
-R1 réduit la fenêtre de course mais ne la supprime pas, parce que la suppression de la ligne `users` et la lecture de la liste de participants ne sont pas atomiques.
-
-Atténuation possible, non implémentée : dans `ImpactScoreCrediter` (et `BadgeEvaluator`), traiter l'erreur de clé étrangère (`23503`) sur un participant comme « utilisateur supprimé » : journaliser un `warn`, passer au suivant, et ne pas faire échouer l'événement. Elle demande un test dédié.
+`EVENT_HOST_COUNT_1` is awarded when the event is created. The new organizer does not receive it. To be confirmed.
 
 ---
 
-## 6. Plan de mise en oeuvre suggéré (non engagé)
+## 5. Link with the impact score credit
 
-1. Trancher 4.1 à 4.4 avec l'équipe.
-2. Contrats : nouvel événement de transfert d'organisateur dans `npm-packages/packages/messaging`, et changements dans `domain-social` et `domain-event`. Règle du STOP : publication par la CI avant de toucher aux services.
-3. `ms-social` : adapter `purgeUser` pour ne plus supprimer les événements à transférer.
-4. `ms-event` / `post-processor-event` : remplacer `deleteAllByOrganizerWithEventDeleted` par la règle R2/R3.
-5. Tests : élection rejouable, organisateur seul, organisateur avec participants, participant en cours de suppression.
-6. `nativapp` : message au nouvel organisateur.
+R1 narrows the race window but does not remove it, because deleting the `users` row and reading the participant list are not atomic.
+
+Possible mitigation, not implemented: in `ImpactScoreCrediter` (and `BadgeEvaluator`), treat the foreign key error (`23503`) on a participant as "user deleted": log a `warn`, move on to the next one, and do not fail the event. It needs a dedicated test.
+
+---
+
+## 6. Suggested implementation plan (not committed)
+
+1. Settle 4.1 to 4.4 with the team.
+2. Contracts: a new organizer transfer event in `npm-packages/packages/messaging`, and changes in `domain-social` and `domain-event`. STOP rule: publication by CI before touching the services.
+3. `ms-social`: adapt `purgeUser` so it no longer deletes the events to transfer.
+4. `ms-event` / `post-processor-event`: replace `deleteAllByOrganizerWithEventDeleted` with the R2/R3 rule.
+5. Tests: replayable election, organizer alone, organizer with participants, participant being deleted.
+6. `nativapp`: message to the new organizer.

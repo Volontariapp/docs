@@ -1,53 +1,53 @@
-# C1 - System Context (Vue Macro)
+# C1 - System Context (Macro View)
 
-L'architecture de Volontariapp a été conçue pour supporter une charge applicative massive tout en garantissant une expérience utilisateur sans latence, grâce à une séparation stricte entre les requêtes synchrones et les traitements asynchrones.
+Volontariapp separates synchronous requests from asynchronous processing: an HTTP request is acknowledged once the business write and its outbox row are committed, and the slower work (geocoding, social graph updates, ranking, file scanning) runs in the background.
 
-Le **System Context** (Niveau 1 du modèle C4) représente Volontariapp comme une boîte noire, mettant en évidence la manière dont les utilisateurs et les systèmes externes interagissent avec la plateforme.
+The **System Context** (level 1 of the C4 model) shows Volontariapp as a black box and highlights how users and external systems interact with the platform.
 
-## Le Diagramme de Contexte
+## Context Diagram
 
 ```mermaid
 flowchart TD
     %% System Context diagram for Volontariapp
 
-    user(["Utilisateur (Bénévole / Orga)
-    Utilise l'application mobile ou web"])
-    
-    subgraph c1 ["Écosystème Volontariapp"]
-        frontend["Nativapp (Client)
-        Application mobile React Native (Expo)"]
-        backend["Volontariapp Backend
-        Système central Event-Driven"]
+    user(["User (volunteer / organizer)
+    Uses the mobile or web app"])
+
+    subgraph c1 ["Volontariapp ecosystem"]
+        frontend["Nativapp (client)
+        React Native mobile app (Expo)"]
+        backend["Volontariapp backend
+        Event-driven core system"]
     end
 
-    user -- "Interagit avec l'interface UI" --> frontend
-    frontend -- "Appels API & WSS" --> backend
-    frontend -- "Upload direct de fichiers (URL signée)" --> s3[("Stockage objet S3")]
-    backend -- "Jugement sémantique (optionnel)" --> jev["Jev (TypeSafe AI)"]
-    backend -- "Stockage et scan des fichiers" --> s3
+    user -- "Interacts with the UI" --> frontend
+    frontend -- "API calls and WSS" --> backend
+    frontend -- "Direct file upload (signed URL)" --> s3[("S3 object storage")]
+    backend -- "Semantic judgment (optional)" --> jev["Jev (TypeSafe AI)"]
+    backend -- "File storage and scanning" --> s3
 ```
 
-## Description des Composants
+## Components
 
-### 1. Les Acteurs (Users)
-Les utilisateurs de Volontariapp se divisent principalement en deux catégories (Bien qu'ils utilisent le même système) :
-- **Les Bénévoles** : Cherchent des événements, s'abonnent à des organisations, et consomment le fil d'actualités.
-- **Les Organisateurs** : Créent des événements, gèrent les participations, publient du contenu.
+### 1. Actors (users)
+Volontariapp users fall into two main groups (both use the same system):
+- **Volunteers**: look for events, follow organizations and read the news feed.
+- **Organizers**: create events, manage participation and publish content.
 
-### 2. Le Client (Frontend / Nativapp)
-Le point de contact direct avec l'utilisateur. Le client est "bête" (dumb client) : il n'exécute pas de logique métier complexe.
-- Il déclenche une action HTTP asynchrone (ex: "Créer un événement").
-- Il passe immédiatement dans un **Status: Pending** visuel (Affichage de chargement).
-- Il écoute activement le **ws-service** (WebSockets) pour recevoir un feedback du serveur ("Succès" ou "Erreur") qui lui permettra de passer à l'état **Done**.
+### 2. The client (frontend / nativapp)
+The direct point of contact with the user. The client is a "dumb client": it does not run complex business logic.
+- It triggers an HTTP action (for example "create an event").
+- It immediately shows a visual **pending** state (loading indicator).
+- It listens to **ws-service** (WebSockets) for the server's feedback ("success" or "error"), which moves it to the **done** state.
 
-### 3. Les Systèmes Externes
-- **Stockage objet S3** (MinIO) : le client y envoie les images (posts, événements, avatars, icônes de badges) directement, via une URL signée, sans que les octets traversent le backend. Voir [Stockage de fichiers](../stockage-fichiers/README.md).
-- **Jev (TypeSafe AI)** : service d'IA appelé en arrière-plan par `worker-ranking` pour juger la pertinence sémantique d'un événement pour un utilisateur. Optionnel, il se désactive par `RANKING_JEV_ENABLED`. Voir [Classement personnalisé](../matching/README.md).
+### 3. External systems
+- **S3 object storage** (MinIO): the client uploads images (posts, events, avatars, badge icons) directly through a signed URL; the bytes never go through the backend. See [File storage](../stockage-fichiers/README.md).
+- **Jev (TypeSafe AI)**: an AI model called over HTTP (`POST /v1/systemone`) in the background by `worker-ranking` to judge how relevant an event is to a user. It is optional: it is used only when `RANKING_JEV_ENABLED` is on and `TYPESAFE_API_KEY` is set, sits behind a circuit breaker, and otherwise falls back to the structural score (`NoopRankingScorer`). See [Personalized ranking](../matching/README.md).
 
-### 4. Volontariapp Backend (La Boîte Noire)
-C'est le cœur du système, que nous allons ouvrir dans le document **[C2 - Containers](C2-Containers.md)**.
-À ce niveau d'abstraction, le backend est responsable de :
-- L'authentification et l'autorisation.
-- La validation stricte des règles métiers (Domain-Driven Design).
-- L'enregistrement persistant des données.
-- La propagation asynchrone de l'information (Event-Driven) pour garantir que l'utilisateur n'attend jamais plus de quelques millisecondes (latence réseau pure) pour qu'une requête HTTP soit acquittée, même si le traitement en arrière-plan (ex: Géocodage, création des graphes sociaux) prend plusieurs secondes.
+### 4. Volontariapp backend (the black box)
+The core of the system, opened up in **[C2 - Containers](C2-Containers.md)**.
+At this level of abstraction, the backend is responsible for:
+- Authentication and authorization.
+- Strict validation of business rules (Domain-Driven Design).
+- Persistent storage of data.
+- Asynchronous propagation of information (event-driven), so that an HTTP request is acknowledged without waiting for background work (for example geocoding or building the social graph) that can take several seconds.

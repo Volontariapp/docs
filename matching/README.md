@@ -1,88 +1,88 @@
-# Classement personnalisé des événements et des posts (`ms-ranking`)
+# Personalized Ranking of Events and Posts (`ms-ranking`)
 
-Ce dossier décrit, de bout en bout, un nouveau microservice qui calcule en arrière-plan **à quel point chaque événement correspond à chaque utilisateur** et expose un endpoint renvoyant les événements qui correspondent le mieux au profil de l'utilisateur connecté.
+This folder describes, end to end, a microservice that computes in the background **how well each event matches each user** and exposes an endpoint that returns the events that best match the profile of the signed-in user. The numbered design documents are in French.
 
 > [!NOTE]
-> **Statut au 2026-10-28 : implémenté, sauf la partie `ws-service` (RK-16).** Le nom `ms-ranking` est décidé (2026-10-18, ADR-1) : `ms-affinity` n'était qu'un nom de travail, et `ms-rank` a été écarté parce que `nativapp` utilise déjà « rank » pour les niveaux d'impact (`nativapp/src/shared/lib/impact-ranks.ts`). Décisions de la V1 : [13](13-decisions-v1.md). Les documents 01 à 12 décrivent la conception et l'état du code **avant** l'implémentation ; en cas de doute sur ce qui existe, le code et les skills `volontariapp-*` font foi.
+> **Status as of 2026-10-28, re-checked on 2026-12-02: implemented, including the `ws-service` part (RK-16).** The name `ms-ranking` was decided on 2026-10-18 (ADR-1): `ms-affinity` was only a working name, and `ms-rank` was rejected because `nativapp` already uses "rank" for impact levels (`nativapp/src/shared/lib/impact-ranks.ts`). V1 decisions: [13](13-decisions-v1.md). Documents 01 to 12 describe the design and the state of the code **before** the implementation; when in doubt about what exists, the code and the `volontariapp-*` skills are authoritative.
 
-## État d'avancement (vérifié dans le code le 2026-10-28)
+## Progress (checked in the code on 2026-10-28, RK-16 and RK-21 re-checked on 2026-12-02)
 
-| Phase du plan ([14](14-plan-d-implementation.md)) | Statut | Où le vérifier |
+| Plan phase ([14](14-plan-d-implementation.md)) | Status | Where to check |
 | :--- | :--- | :--- |
-| Contrats Protobuf (RK-01 à RK-03) | Fait | `proto-registry` : package `ranking` (`GetRankingEvents`, `GetRankingFeed`, `RequestRankingRefresh`, `UpdateUserLocation`, `RecordEventFeedback`) |
-| Paquets partagés (RK-04 à RK-09) | Fait | `npm-packages` : `domain-ranking`, streams `RANKING_*` et `USER_DELETED_RANKING` dans `shared`, types de jobs dans `messaging`, `domain-user` (cible `user:deleted:ranking`) |
-| Services dépendants (RK-10, RK-11) | Fait | `ms-social` (`AdminGetRecommendedEventIds`), `ms-post` (lectures par identifiants et par auteurs) |
-| Domaine `ranking` (RK-00, RK-12 à RK-15) | Fait | `ms-ranking`, `outbox-ranking`, `post-processor-ranking`, `worker-ranking` (scoring structurel et adaptateur Jev derrière `RANKING_JEV_ENABLED`) |
-| Notification et purge côté WebSocket (RK-16) | **Non réalisé** | Aucune référence au ranking trouvée dans `ws-service` ; le gather `user.deleted` n'attend pas encore `USER_RANKING_DELETED` et aucun émetteur de `RANKING_READY` n'a été trouvé dans `ws-service`, `workers-runners`, `post-processors-runner` ni `ms-ranking` |
-| API Gateway (RK-17) | Fait | `api-gateway` : `GET /ranking/events`, `GET /ranking/feed`, `POST /ranking/refresh`, `PUT /ranking/location`, `POST /ranking/events/feedback` |
-| Deploy et secrets (RK-18a, RK-18b) | Fait | `deploy` : manifests `ms-ranking`, secrets scellés |
-| Application mobile (RK-19) | Fait en grande partie | `nativapp` : écran de swipe, feed classé, repli sur la liste classique |
-| Jev (RK-21) | Fait | `worker-ranking` : adaptateur sémantique, activé par défaut en production |
+| Protobuf contracts (RK-01 to RK-03) | Done | `proto-registry`: `ranking` package (`GetRankingEvents`, `GetRankingFeed`, `RequestRankingRefresh`, `UpdateUserLocation`, `RecordEventFeedback`) |
+| Shared packages (RK-04 to RK-09) | Done | `npm-packages`: `domain-ranking`, `RANKING_*` and `USER_DELETED_RANKING` streams in `shared`, job types in `messaging`, `domain-user` (target `user:deleted:ranking`) |
+| Dependent services (RK-10, RK-11) | Done | `ms-social` (`AdminGetRecommendedEventIds`), `ms-post` (reads by identifiers and by authors) |
+| `ranking` domain (RK-00, RK-12 to RK-15) | Done | `ms-ranking`, `outbox-ranking`, `post-processor-ranking`, `worker-ranking` (structural scoring and Jev adapter behind `RANKING_JEV_ENABLED`) |
+| WebSocket notification and purge (RK-16) | Done | `ws-service`: the `user.deleted` gather waits for `USER_RANKING_DELETED` (`config/default.config.json`); a completed ranking computation job reaches the generic job success feedback, which `@volontariapp/messaging` maps to `ranking.ready` and `ws-service` pushes to the user (`src/post-processors/jobs/job-outbox-success.post-processor.ts`) |
+| API Gateway (RK-17) | Done | `api-gateway`: `GET /ranking/events`, `GET /ranking/feed`, `POST /ranking/refresh`, `PUT /ranking/location`, `POST /ranking/events/feedback` |
+| Deploy and secrets (RK-18a, RK-18b) | Done | `deploy`: `ms-ranking` manifests, sealed secrets |
+| Mobile app (RK-19) | Mostly done | `nativapp`: swipe screen, ranked feed, fallback to the classic list |
+| Jev (RK-21) | Done | `worker-ranking`: semantic adapter `src/scoring/adapters/jev-ranking-scorer.ts` (HTTP `POST /v1/systemone`), used only when `RANKING_JEV_ENABLED` is on and `TYPESAFE_API_KEY` is set, behind a circuit breaker; otherwise `NoopRankingScorer` (structural score only) |
 
-Les lignes RK-18c, RK-18d, RK-20, RK-20b, RK-22 et RK-23 n'ont pas été vérifiées ligne à ligne : voir le plan [14](14-plan-d-implementation.md).
+Rows RK-18c, RK-18d, RK-20, RK-20b, RK-22 and RK-23 were not checked line by line: see the plan [14](14-plan-d-implementation.md).
 
-## Par où commencer
+## Where to start
 
-1. [13](13-decisions-v1.md) : ce qui est décidé (prime sur 01 à 12 en cas de divergence).
-2. [14](14-plan-d-implementation.md) : ce qu'il faut faire, dans quel ordre.
-3. 02 à 12 : le détail technique d'une étape (modèle de données, flux, scoring, lecture, création, tests, risques).
+1. [13](13-decisions-v1.md): what is decided (takes precedence over 01 to 12 in case of conflict).
+2. [14](14-plan-d-implementation.md): what to do, and in which order.
+3. 02 to 12: technical details of a step (data model, flows, scoring, reads, creation, tests, risks).
 
-## Principe en cinq lignes
+## The principle in five lines
 
-1. **Toute écriture est asynchrone.** Un événement de la plateforme (inscription, souhait, nouvel événement, événement terminé) déclenche un **job** de calcul.
-2. Le job lit le graphe social (`ms-social`), le texte des événements (`ms-event`), demande un jugement sémantique à **Jev** (TypeSafe AI), puis écrit une liste ordonnée `(eventId, score)` dans la **base PostgreSQL de `ms-ranking`**.
-3. **La lecture est synchrone** : une requête indexée dans cette table (`GET /ranking/events`), puis la gateway charge le contenu des événements depuis `ms-event`.
-4. **Cas extrême** (aucune liste calculée pour l'utilisateur) : `ms-ranking` écrit un job de calcul à la demande et répond **206 `FALLBACK_ACTIVATED`** sans données. L'application affiche la recherche d'événements classique, puis bascule sur les recommandations dès qu'elle reçoit la notification WebSocket.
-5. **`ms-ranking` ne possède aucun contenu d'événement ni de post** : seulement des verdicts dérivés et recalculables. La source de vérité du contenu reste `ms-event` (et `ms-post` pour le feed).
+1. **Every write is asynchronous.** A platform event (registration, wish, new event, finished event) triggers a computation **job**.
+2. The job reads the social graph (`ms-social`) and the event text (`ms-event`), optionally asks **Jev** (TypeSafe AI) for a semantic judgment, then writes an ordered list `(eventId, score)` into the **`ms-ranking` PostgreSQL database**.
+3. **Reads are synchronous**: an indexed query on this table (`GET /ranking/events`), then the gateway loads the event content from `ms-event`.
+4. **Edge case** (no list computed for the user yet): `ms-ranking` writes an on-demand computation job and answers **206 `FALLBACK_ACTIVATED`** without data. The app shows the classic event search, then switches to recommendations as soon as it receives the WebSocket notification.
+5. **`ms-ranking` owns no event or post content**: only derived, recomputable verdicts. The source of truth for content remains `ms-event` (and `ms-post` for the feed).
 
-**Feed de posts (inclus en V1, décision du 2026-10-18).** Le même service classe aussi les posts selon ce que l'utilisateur aime, commente et suit (`GET /ranking/feed`). Il réutilise la mécanique ci-dessus ; voir les fichiers 10 à 12.
+**Post feed (included in V1, decision of 2026-10-18).** The same service also ranks posts based on what the user likes, comments on and follows (`GET /ranking/feed`). It reuses the mechanism above; see files 10 to 12.
 
 > [!WARNING]
-> **Exception au principe « verdicts dérivés uniquement ».** Le feed impose un **journal de likes daté** (`ranking_like_log`), car le graphe n'a aucune date. C'est une donnée comportementale primaire, non entièrement recalculable. Elle est soumise à une rétention de 90 jours, à la suppression avec le compte (traitée en V1 par `user:deleted:ranking`, [03](03-modele-de-donnees.md) section 5) et à l'absence de chiffrement (exception documentée : [13](13-decisions-v1.md) décision 30).
+> **Exception to the "derived verdicts only" principle.** The feed requires a **dated like log** (`ranking_like_log`), because the graph has no dates. This is primary behavioral data, not fully recomputable. It is subject to a 90-day retention, deletion with the account (handled in V1 by `user:deleted:ranking`, [03](03-modele-de-donnees.md) section 5) and the absence of encryption (documented exception: [13](13-decisions-v1.md) decision 30).
 
 ## Navigation
 
-| Fichier | Contenu |
+| File | Content |
 | :--- | :--- |
-| [01 - État des lieux](01-etat-des-lieux.md) | Ce qui existe, avec preuves (chemins, outils) |
-| [02 - Architecture cible](02-architecture-cible.md) | Déployables, dépendances, propriété des données, schémas |
-| [03 - Modèle de données](03-modele-de-donnees.md) | Tables PostgreSQL, requêtes, migrations, verrous, rétention |
-| [04 - Flux asynchrone](04-flux-asynchrone.md) | Déclencheurs, contrats de jobs, handlers, fan-out, idempotence |
-| [05 - Scoring et Jev](05-scoring-et-jev.md) | Formule, appel Jev, port/adaptateur, confidentialité |
-| [06 - Lecture et 206](06-lecture-et-206.md) | RPC, route gateway, sémantique du 206, comportement du client |
-| [07 - Création du microservice](07-creation-du-microservice.md) | Liste exhaustive des dépôts et fichiers à créer ou modifier |
-| [08 - Tests, observabilité, sécurité](08-tests-observabilite-securite.md) | Stratégie de test, métriques, menaces |
-| [09 - Plan de livraison](09-plan-de-livraison.md) | Ordre (règle du STOP), tranches, risques, questions ouvertes, démo |
-| [10 - Feed de posts : état des lieux](10-feed-etat-des-lieux.md) | Extension : ce que la plateforme sait déjà des posts, likes, commentaires, follows |
-| [11 - Feed de posts : conception](11-feed-conception.md) | Signaux, registre daté, candidats, score, déclencheurs, lecture |
-| [12 - Feed de posts : plan et risques](12-feed-plan-et-risques.md) | Dépôts concernés, tranches, tests, risques, questions ouvertes |
-| [13 - Décisions de la V1](13-decisions-v1.md) | **À lire en premier.** Décisions validées le 2026-10-18, géographie, swipe, popularité, codes d'explication, suppression de compte |
-| [14 - Plan d'implémentation](14-plan-d-implementation.md) | **Source des tickets** : ordre, dépôts, skills, critères d'acceptation (RK-01 à RK-23) |
-| [15 - Application](15-nativapp.md) | Périmètre front, faits relevés, changements N1 à N9, parcours à vérifier |
-| [16 - Jev ou embeddings](16-jev-ou-embeddings.md) | Arbitrage du scorer sémantique et critère de mesure |
-| [17 - Format des tickets Notion](17-format-des-tickets-notion.md) | Gabarit relevé dans la base Backlogs (EPIC stockage de fichier), règles de conversion du plan 14 |
-| [18 - Tickets par PR](18-tickets-par-pr.md) | 17 tickets condensés (un lot de travail par PR, 3 h au plus), réglages communs, dépendances |
+| [01 - Current state](01-etat-des-lieux.md) | What exists, with evidence (paths, tools) |
+| [02 - Target architecture](02-architecture-cible.md) | Deployables, dependencies, data ownership, diagrams |
+| [03 - Data model](03-modele-de-donnees.md) | PostgreSQL tables, queries, migrations, locks, retention |
+| [04 - Asynchronous flow](04-flux-asynchrone.md) | Triggers, job contracts, handlers, fan-out, idempotency |
+| [05 - Scoring and Jev](05-scoring-et-jev.md) | Formula, Jev call, port/adapter, privacy |
+| [06 - Reads and 206](06-lecture-et-206.md) | RPC, gateway route, 206 semantics, client behavior |
+| [07 - Creating the microservice](07-creation-du-microservice.md) | Exhaustive list of repositories and files to create or modify |
+| [08 - Tests, observability, security](08-tests-observabilite-securite.md) | Test strategy, metrics, threats |
+| [09 - Delivery plan](09-plan-de-livraison.md) | Order (STOP rule), slices, risks, open questions, demo |
+| [10 - Post feed: current state](10-feed-etat-des-lieux.md) | Extension: what the platform already knows about posts, likes, comments, follows |
+| [11 - Post feed: design](11-feed-conception.md) | Signals, dated log, candidates, score, triggers, reads |
+| [12 - Post feed: plan and risks](12-feed-plan-et-risques.md) | Repositories involved, slices, tests, risks, open questions |
+| [13 - V1 decisions](13-decisions-v1.md) | **Read first.** Decisions validated on 2026-10-18, geography, swipe, popularity, explanation codes, account deletion |
+| [14 - Implementation plan](14-plan-d-implementation.md) | **Source of the tickets**: order, repositories, skills, acceptance criteria (RK-01 to RK-23) |
+| [15 - App](15-nativapp.md) | Front-end scope, findings, changes N1 to N9, journeys to check |
+| [16 - Jev or embeddings](16-jev-ou-embeddings.md) | Choice of the semantic scorer and measurement criterion |
+| [17 - Notion ticket format](17-format-des-tickets-notion.md) | Template taken from the Backlogs database (file storage EPIC), conversion rules for plan 14 |
+| [18 - Tickets per PR](18-tickets-par-pr.md) | 17 condensed tickets (one work batch per PR, 3 hours at most), common settings, dependencies |
 
-## Décisions d'architecture (ADR synthétiques)
+## Architecture decisions (summary ADRs)
 
-| # | Décision | Alternatives écartées | Raison principale |
+| # | Decision | Rejected alternatives | Main reason |
 | :--- | :--- | :--- | :--- |
-| ADR-1 | Nouveau microservice `ms-ranking` (nom décidé le 2026-10-18) | Tout dans `ms-social` + `worker-social` | `ms-social` possède le graphe, pas un modèle de lecture dérivé ni une clé d'API tierce. Isolation de la sortie Internet (Jev) et des secrets. |
-| ADR-2 | Stockage des listes en **PostgreSQL** | Redis comme stockage ; relation Neo4j `MATCHES` | Donnée petite et recalculable, lue par index. Aucune infrastructure nouvelle (tout microservice a déjà son Postgres). Pas de cache à désynchroniser, rien de perdu au redémarrage. Exception : le journal de likes du feed (donnée primaire), voir l'avertissement ci-dessus. |
-| ADR-3 | Calcul = **job** ; déclencheurs et fin = **événements** | Calcul dans le post-processor ; calcul synchrone | Un appel externe lent bloquerait le lot du flux. Le job apporte réessais BullMQ, audit `job_audit` et garde d'idempotence. |
-| ADR-4 | Jev : **une requête, N questions `noul`** par utilisateur | Une requête par candidat ; types `choice` ou `score` | Le profil n'est envoyé qu'une fois. `noul` donne directement une probabilité exploitable. |
-| ADR-5 | Lecture à froid = **206 + job à la demande + WebSocket** | Repli synchrone qui renvoie une liste dégradée ; 200 `{ status: 'PENDING' }` | Réutilise `FALLBACK_ACTIVATED` et le circuit `ws:jobs-outbox-success`. **Réserve de la revue** : le 206 est défini comme « échec non client + job de repli », pas comme « état froid », et la notification demande un mapping messaging à ajouter ([06](06-lecture-et-206.md) section 5, [04](04-flux-asynchrone.md) section 9). |
-| ADR-6 | Score **hybride** (structurel + sémantique) avec repli structurel | Jev seul ; graphe seul | Le graphe voit le réseau, Jev voit le texte. Jev en panne ne casse pas la liste. |
-| ADR-7 | Appels sortants via des RPC `Admin*` avec token interne signé par le service | Réutiliser les RPC utilisateur | Patron déjà utilisé par `post-processor-user` (`signInternal`, rôle `ADMIN`, cache de 4 minutes). Il faut ajouter `AdminGetRecommendedEventIds`. |
-| ADR-8 | Rafraîchissement opportuniste (stale-while-revalidate) | TTL avec suppression | Une liste ancienne est servie (200) et un recalcul est demandé en arrière-plan. L'utilisateur n'est jamais devant une liste vide à cause de l'âge. |
+| ADR-1 | New `ms-ranking` microservice (name decided on 2026-10-18) | Everything in `ms-social` + `worker-social` | `ms-social` owns the graph, not a derived read model nor a third-party API key. Isolation of Internet egress (Jev) and secrets. |
+| ADR-2 | Lists stored in **PostgreSQL** | Redis as storage; Neo4j `MATCHES` relationship | Small, recomputable data read through an index. No new infrastructure (every microservice already has its PostgreSQL). No cache to keep in sync, nothing lost on restart. Exception: the feed like log (primary data), see the warning above. |
+| ADR-3 | Computation = **job**; triggers and completion = **events** | Computation in the post-processor; synchronous computation | A slow external call would block the stream batch. The job brings BullMQ retries, the `job_audit` trail and the idempotency guard. |
+| ADR-4 | Jev: **one request, N `noul` questions** per user | One request per candidate; `choice` or `score` types | The profile is sent only once. `noul` directly gives a usable probability. |
+| ADR-5 | Cold read = **206 + on-demand job + WebSocket** | Synchronous fallback returning a degraded list; 200 `{ status: 'PENDING' }` | Reuses `FALLBACK_ACTIVATED` and the `ws:jobs-outbox-success` circuit. **Review caveat**: 206 is defined as "non-client failure + fallback job", not as "cold state", and the notification required a messaging mapping ([06](06-lecture-et-206.md) section 5, [04](04-flux-asynchrone.md) section 9); that mapping now exists (`ranking.ready`). |
+| ADR-6 | **Hybrid** score (structural + semantic) with structural fallback | Jev only; graph only | The graph sees the network, Jev sees the text. A Jev outage does not break the list. |
+| ADR-7 | Outbound calls through `Admin*` RPCs with an internal token signed by the service | Reusing user RPCs | Pattern already used by `post-processor-user` (`signInternal`, `ADMIN` role, 4-minute cache). `AdminGetRecommendedEventIds` had to be added. |
+| ADR-8 | Opportunistic refresh (stale-while-revalidate) | TTL with deletion | An old list is served (200) and a recomputation is requested in the background. The user never faces an empty list because of its age. |
 
-## Glossaire
+## Glossary
 
-| Terme | Sens |
+| Term | Meaning |
 | :--- | :--- |
-| Score structurel | Score issu du graphe et de l'historique (amis, type d'événement, fraîcheur). Local et déterministe. |
-| Score sémantique | Probabilité renvoyée par Jev que l'événement corresponde aux goûts déduits de l'historique. |
-| Liste de classement | Lignes `ranking_score` d'un utilisateur, ordonnées par `rank`. |
-| Run | Ligne `ranking_run` : métadonnées du dernier calcul d'un utilisateur. |
-| Calcul à la demande | Job émis par une lecture qui ne trouve aucune liste (lié au 206). |
-| Fan-out | Un événement de plateforme qui concerne beaucoup d'utilisateurs engendre un job de calcul par utilisateur. |
+| Structural score | Score from the graph and the history (friends, event type, freshness). Local and deterministic. |
+| Semantic score | Probability returned by Jev that the event matches the tastes inferred from the history. |
+| Ranking list | A user's `ranking_score` rows, ordered by `rank`. |
+| Run | A `ranking_run` row: metadata of a user's last computation. |
+| On-demand computation | Job emitted by a read that finds no list (tied to the 206). |
+| Fan-out | A platform event that concerns many users generates one computation job per user. |
