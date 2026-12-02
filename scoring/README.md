@@ -1,86 +1,86 @@
-# Scoring - Points d'événement
+# Scoring - Event Points
 
-Ce dossier décrit le système de points qui récompense la création et la participation aux événements : le problème, la formule, le modèle de données, le flux asynchrone et les impacts par dépôt.
+This folder describes the points system that rewards creating and taking part in events: the problem, the formula, the data model, the asynchronous flow and the impacts per repository. The numbered design documents are in French.
 
 > [!NOTE]
-> **Statut au 2026-10-30 : conception validée et implémentée dans des PR ouvertes, rien n'est déployé.**
-> - Ce qui existait avant : un score d'impact figé par événement, saisi par le créateur, crédité à `FINISHED` à tous les inscrits ([01](01-etat-des-lieux.md)).
-> - Ce qui est décidé et implémenté : points calculés par formule (plafond de +100 % de la moyenne), présence validée par le créateur, bonus décroissant selon l'ordre d'inscription, prime pour le créateur à partir de 3 présents.
-> - Où : `proto-registry` #37 et `npm-packages` #277 mergées ; `ms-user` #76, `ms-social` #55, `ms-event` #78, `workers-runners` #50, `post-processors-runner` #55, `api-gateway` #85 et `nativapp` #87 ouvertes. Détail dans [07](07-contrats-et-impacts-par-repo.md).
-> - Ce qui reste ouvert : voir "Décisions ouvertes".
+> **Status as of 2026-10-30: design validated and implemented in open PRs. Re-checked on 2026-12-02: the implementation is on `main`.**
+> - What existed before: a fixed impact score per event, entered by the creator, credited at `FINISHED` to every registered participant ([01](01-etat-des-lieux.md)).
+> - What is decided and implemented: points computed by formula (cap of +100 % of the average), attendance validated by the creator, decreasing bonus by registration order, a bonus for the creator from 3 attendees.
+> - Where, on `main` (re-checked on 2026-12-02): the pure calculator `computeEventScoring` in `@volontariapp/shared` (`packages/shared/src/scoring/`), the credit in `post-processor-user` (`ImpactScoreCrediter`, `event-finished-impact-score.post-processor.ts`), the attendance route `POST /social/events/:eventId/attendance` and the leaderboard route `GET /users/leaderboard` in `api-gateway`. The original PR list is in [07](07-contrats-et-impacts-par-repo.md).
+> - What remains open: see "Open decisions".
 
-## Principe en une phrase
+## In one sentence
 
-Quand un événement passe à `FINISHED`, un post-processor calcule un prize pool selon la durée, le nombre de présents et le taux de remplissage, le répartit entre les présents selon leur ordre d'inscription (le premier inscrit touche le plus, mais l'écart reste borné), verse une prime au créateur, puis `ws-service` notifie chacun.
+When an event moves to `FINISHED`, a post-processor computes a prize pool from the duration, the number of attendees and the fill rate, splits it among the attendees by registration order (the first to register gets the most, but the gap stays bounded), pays a bonus to the creator, then `ws-service` notifies everyone.
 
-## Décisions actées
+## Decisions made
 
-| # | Décision | Raison |
+| # | Decision | Reason |
 | :--- | :--- | :--- |
-| 1 | Le rang `i` est l'ordre d'inscription (`registered_at`), recalculé à la clôture parmi les présents. Une désinscription fait remonter les suivants. | Pas de rang visible avant la fin, donc pas de contestation ni de trou à gérer. |
-| 2 | Seuls les présents validés comptent, pour `N` comme pour le rang. | Sans présence, le bonus du premier inscrit se farme en s'inscrivant sans venir. |
-| 3 | Le créateur valide la présence en cochant les participants dans l'app. | Un seul acteur de confiance, pas de QR ni de géolocalisation à sécuriser. |
-| 4 | Le créateur ne saisit plus de points. Le score n'est plus une entrée du formulaire. | Évite qu'un créateur fixe 10 000 points pour attirer du monde. Précision d'implémentation dans [06](06-flux-asynchrone.md). |
-| 5 | `alpha` (durée) est une table de paliers versionnée. | Les durées libres du formulaire (0,5 h à 720 h) tombent toujours dans un palier. |
-| 6 | Une capacité `>= 1` est requise pour gagner des points. Anciens événements à `maxParticipants = 0` : bonus de remplissage à 0. | Évite la division par zéro et un bonus maximal garanti en mode illimité. |
-| 7 | Aucun backfill. `impact_score_credits` n'est pas réécrite. Seuls les seuils de rangs du front sont recalibrés. | Les données manquent pour l'historique (ordre, présence, durée). |
-| 8 | Le leaderboard est inclus dans la doc comme conception, sans existant. | Le backend n'a aucune requête top-N par points. |
-| 9 | L'exposant reste `0,3`. Chaque part est plafonnée à `+100 %` de la moyenne (`2 x P / N`) pour tous les rangs, l'excédent est redistribué aux rangs non plafonnés jusqu'à stabilité, puis arrondi au plus grand reste. Résultat monotone, ex aequo possibles au plafond. | Sans plafond, le premier touche +248 % de la moyenne à `N = 200`, contraire à l'anti-dispersion. Voir [04](04-exemples-et-simulations.md), section 3. |
-| 10 | La prime du créateur n'est versée qu'à partir de 3 présents (`MIN_ATTENDEES_FOR_ORGANIZER_POINTS = 3` dans `@volontariapp/shared`). `N = 0`, 1 ou 2 : prime à 0. | Anti-Sybil de base : un créateur ne s'enrichit pas avec un ou deux comptes complices. |
-| 11 | Arrondi au plus grand reste : la somme des `P_i` égale `P`. | Distribution auditable, plus de dérive de 4 points à `N = 200`. |
-| 12 | Événement annulé : aucun point, car `event.finished` est le seul émetteur du calcul. | Cohérent avec le flux de [06](06-flux-asynchrone.md). La règle de verrouillage du check-in reste ouverte. |
-| 13 | `formula_version` vaut `1`. | Rien n'est déployé avec une version antérieure. |
-| 14 | Le calculateur pur vit dans `@volontariapp/shared` (`computeEventScoring`). | Partage backend et estimation front. |
+| 1 | Rank `i` is the registration order (`registered_at`), recomputed at closing among the attendees. An unregistration moves the following ones up. | No visible rank before the end, so no dispute and no gap to handle. |
+| 2 | Only validated attendees count, for `N` as well as for the rank. | Without attendance, the first-registrant bonus could be farmed by registering without coming. |
+| 3 | The creator validates attendance by ticking the participants in the app. | A single trusted actor, no QR code or geolocation to secure. |
+| 4 | The creator no longer enters points. The score is no longer a form input. | Prevents a creator from setting 10,000 points to attract people. Implementation detail in [06](06-flux-asynchrone.md). |
+| 5 | `alpha` (duration) is a versioned table of tiers. | The free durations of the form (0.5 h to 720 h) always fall into a tier. |
+| 6 | A capacity `>= 1` is required to earn points. Old events with `maxParticipants = 0`: fill bonus at 0. | Avoids division by zero and a guaranteed maximum bonus in unlimited mode. |
+| 7 | No backfill. `impact_score_credits` is not rewritten. Only the front-end rank thresholds are recalibrated. | The data is missing for the history (order, attendance, duration). |
+| 8 | The leaderboard is included in the docs as a design. | At design time, the backend had no top-N query by points. A `GET /users/leaderboard` route now exists (re-checked on 2026-12-02). |
+| 9 | The exponent stays `0.3`. Each share is capped at `+100 %` of the average (`2 x P / N`) for every rank, the excess is redistributed to uncapped ranks until stable, then rounded with the largest remainder method. Monotonic result, ties possible at the cap. | Without a cap, the first gets +248 % of the average at `N = 200`, against the anti-dispersion goal. See [04](04-exemples-et-simulations.md), section 3. |
+| 10 | The creator bonus is only paid from 3 attendees (`MIN_ATTENDEES_FOR_ORGANIZER_POINTS = 3` in `@volontariapp/shared`). `N = 0`, 1 or 2: bonus at 0. | Basic anti-Sybil: a creator does not get rich with one or two accomplice accounts. |
+| 11 | Largest remainder rounding: the sum of the `P_i` equals `P`. | Auditable distribution, no more 4-point drift at `N = 200`. |
+| 12 | Cancelled event: no points, because `event.finished` is the only trigger of the computation. | Consistent with the flow in [06](06-flux-asynchrone.md). The check-in locking rule remains open. |
+| 13 | `formula_version` is `1`. | Nothing is deployed with an earlier version. |
+| 14 | The pure calculator lives in `@volontariapp/shared` (`computeEventScoring`). | Shared between the backend and the front-end estimate. |
 
-## Décisions ouvertes
+## Open decisions
 
-| Sujet | Proposition | Impact |
+| Topic | Proposal | Impact |
 | :--- | :--- | :--- |
-| Bornes de `alpha` | `<= 2 h` : 1,0 ; `<= 4 h` : 1,5 ; `<= 24 h` : 2,5 ; au-delà : 4,0. À valider (8 h et 24 h donnent le même palier, 30 jours aussi que le week-end). | Équité entre durées, abus par événement très long. |
-| Qui déclenche `FINISHED` | Question déjà ouverte dans [badges/07](../badges/07-evenement-event-finished.md). | Délai de crédit. |
-| Événement annulé : règle exacte | Aucun point est acté (décision 12). Reste à fixer ce qui se passe pour un check-in déjà coché puis annulation. | Cohérence du check-in. |
-| Anti-Sybil au-delà du seuil | Le seuil de 3 présents est acté (décision 10). Reste : plafond de points par utilisateur et par période, plafond d'événements rémunérés par créateur et par jour. | Voir risques dans [10](10-plan-de-livraison-et-risques.md). |
-| Lieu du verrouillage à `FINISHED` | `ms-social` n'a pas d'état d'événement et ne l'applique pas. À mettre dans `ms-event` ou à porter par un état d'événement dans `ms-social`. | Intégrité de `N` et des rangs, voir [05](05-modele-de-donnees-et-checkin.md). |
+| `alpha` bounds | `<= 2 h`: 1.0; `<= 4 h`: 1.5; `<= 24 h`: 2.5; beyond: 4.0. To validate (8 h and 24 h give the same tier, and 30 days the same as a weekend). | Fairness between durations, abuse through very long events. |
+| Who triggers `FINISHED` | Question already open in [badges/07](../badges/07-evenement-event-finished.md). | Credit delay. |
+| Cancelled event: exact rule | No points is decided (decision 12). What happens to a check-in already ticked before a cancellation remains to be set. | Check-in consistency. |
+| Anti-Sybil beyond the threshold | The 3-attendee threshold is decided (decision 10). Remaining: a cap on points per user and per period, a cap on rewarded events per creator and per day. | See the risks in [10](10-plan-de-livraison-et-risques.md). |
+| Where to lock at `FINISHED` | `ms-social` has no event state and does not enforce it. To be put in `ms-event` or carried by an event state in `ms-social`. | Integrity of `N` and of the ranks, see [05](05-modele-de-donnees-et-checkin.md). |
 
-## Glossaire
+## Glossary
 
-| Terme | Sens |
+| Term | Meaning |
 | :--- | :--- |
-| Score d'impact (`total_impact_score`) | Total cumulé de points d'un utilisateur, dans `ms-user`. Dans la doc, "points". |
-| Points d'événement | Part de prize pool créditée à un participant pour un événement. |
-| Prize pool (`P`) | Total de points distribués aux participants d'un événement. |
-| Prime du créateur | Points versés à l'organisateur, calculés séparément du prize pool. |
-| Rang d'inscription | Position `i` d'un présent dans l'ordre d'inscription. Sans rapport avec le rang d'impact. |
-| Rang d'impact | Palier de niveau affiché par `nativapp` (ROOKIE HELPER à ATLAS TITAN), dérivé du score d'impact. |
-| Ranking | Réservé à `ms-ranking` (recommandation d'événements et de posts, [matching](../matching/README.md)). N'est jamais utilisé ici pour les points. |
+| Impact score (`total_impact_score`) | A user's cumulative total of points, in `ms-user`. "Points" in these docs. |
+| Event points | Share of the prize pool credited to a participant for an event. |
+| Prize pool (`P`) | Total points distributed to the participants of an event. |
+| Creator bonus | Points paid to the organizer, computed separately from the prize pool. |
+| Registration rank | Position `i` of an attendee in the registration order. Unrelated to the impact rank. |
+| Impact rank | Level tier shown by `nativapp` (ROOKIE HELPER to ATLAS TITAN), derived from the impact score. |
+| Ranking | Reserved for `ms-ranking` (recommendation of events and posts, [matching](../matching/README.md)). Never used here for points. |
 
 ## Navigation
 
-| # | Document | Contenu |
+| # | Document | Content |
 | :--- | :--- | :--- |
-| 01 | [État des lieux](01-etat-des-lieux.md) | Faits vérifiés, ce qui manque, points non vérifiés. |
-| 02 | [Problème et principes](02-probleme-et-principes.md) | Pourquoi, objectifs, anti-dispersion. |
-| 03 | [Formule](03-formule.md) | Paramètres, paliers, créateur et participants, cas limites. |
-| 04 | [Exemples et simulations](04-exemples-et-simulations.md) | Tableaux générés par script, écart avec les maquettes. |
-| 05 | [Modèle de données et check-in](05-modele-de-donnees-et-checkin.md) | Colonnes, arêtes, ledger. |
-| 06 | [Flux asynchrone](06-flux-asynchrone.md) | De `FINISHED` à la notification. |
-| 07 | [Contrats et impacts par dépôt](07-contrats-et-impacts-par-repo.md) | proto, packages, services, règle du STOP. |
-| 08 | [Impacts nativapp](08-impacts-nativapp.md) | Formulaire, check-in, rangs. |
-| 09 | [Leaderboard](09-leaderboard.md) | Conception du classement des utilisateurs. |
-| 10 | [Plan de livraison et risques](10-plan-de-livraison-et-risques.md) | Tranches et risques. |
+| 01 | [Current state](01-etat-des-lieux.md) | Verified facts, what is missing, unverified points. |
+| 02 | [Problem and principles](02-probleme-et-principes.md) | Why, goals, anti-dispersion. |
+| 03 | [Formula](03-formule.md) | Parameters, tiers, creator and participants, edge cases. |
+| 04 | [Examples and simulations](04-exemples-et-simulations.md) | Script-generated tables, gap with the mockups. |
+| 05 | [Data model and check-in](05-modele-de-donnees-et-checkin.md) | Columns, edges, ledger. |
+| 06 | [Asynchronous flow](06-flux-asynchrone.md) | From `FINISHED` to the notification. |
+| 07 | [Contracts and impacts per repository](07-contrats-et-impacts-par-repo.md) | proto, packages, services, STOP rule. |
+| 08 | [nativapp impacts](08-impacts-nativapp.md) | Form, check-in, ranks. |
+| 09 | [Leaderboard](09-leaderboard.md) | Design of the user ranking. |
+| 10 | [Delivery plan and risks](10-plan-de-livraison-et-risques.md) | Slices and risks. |
 
-## Vue d'ensemble du flux
+## Flow overview
 
 ```mermaid
 flowchart LR
-  C[Créateur coche les présents] --> S[(ms-social<br/>checked_in_at)]
-  C --> F[Créateur passe l'événement à FINISHED]
+  C[Creator ticks the attendees] --> S[(ms-social<br/>checked_in_at)]
+  C --> F[Creator moves the event to FINISHED]
   F --> E[ms-event<br/>UPDATE + outbox event.finished]
   E --> R[[Redis stream event:finished]]
-  R --> P[post-processor-user<br/>calcul + crédit idempotent]
-  S -. présents ordonnés .-> P
+  R --> P[post-processor-user<br/>computation + idempotent credit]
+  S -. ordered attendees .-> P
   P --> U[(ms-user<br/>impact_score_credits + total)]
   P --> O[outbox user.impact_score_credited]
   O --> W[ws-service]
-  W --> N[nativapp : toast + profil]
+  W --> N[nativapp: toast + profile]
 ```

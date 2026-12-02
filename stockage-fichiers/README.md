@@ -1,65 +1,65 @@
-# Stockage de Fichiers - Architecture Cible
+# File Storage - Target Architecture
 
-Ce dossier décrit l'architecture retenue pour le stockage des fichiers (images) dans Volontariapp : images de posts, photos d'événements, photos de profil et icônes de badges.
+This folder describes the architecture chosen for storing files (images) in Volontariapp: post images, event photos, profile pictures and badge icons. The numbered design documents are in French.
 
 > [!NOTE]
-> **Statut au 2026-10-28 : implémenté pour les flux principaux (avatar, post, événement) ; purge et nettoyage non réalisés.** Les documents 01 à 11 décrivent la cible et l'état du code au moment de la rédaction (RFC révisée après audit). Pour ce qui existe réellement, le code et la skill `volontariapp-file-storage-flow` font foi. L'état initial du code est conservé dans [01-etat-des-lieux.md](01-etat-des-lieux.md).
+> **Status as of 2026-10-28: implemented for the main flows (avatar, post, event). Re-checked on 2026-12-02: the scan result publication and the periodic purge are now implemented too.** Documents 01 to 11 describe the target and the state of the code at the time of writing (RFC revised after an audit). For what actually exists, the code and the `volontariapp-file-storage-flow` skill are authoritative. The initial state of the code is kept in [01-etat-des-lieux.md](01-etat-des-lieux.md).
 
-## État d'avancement (vérifié dans le code le 2026-10-28)
+## Progress (checked in the code on 2026-10-28, last two rows re-checked on 2026-12-02)
 
-| Élément | Statut | Où le vérifier |
+| Item | Status | Where to check |
 | :--- | :--- | :--- |
-| Contrats gRPC du service storage | Fait | `proto-registry` : `GenerateUploadUrl`, `ConfirmUpload`, `ConfirmFileAttachment`, `DeleteFile`, `GetFileMetadata`, `VerifyFilesExist` (déprécié) |
-| `ms-storage` | Fait | Contrôleurs command et query dans `ms-storage/src/modules/storage/controllers/` |
-| Domaine et pipeline | Fait | `npm-packages` : `domain-storage`, `storage-pipeline` (S3, POST signé, magic bytes, clamd, ré-encodage), `storage-client` |
-| Scan asynchrone | Fait | `worker-storage` : handler `scan-file.handler.ts` (job `storage.scan_file`) |
-| Rattachement et libération | Fait | `post-processor-storage` : création, remplacement de couverture ou d'avatar, suppression d'entité, `user.deleted` |
-| API Gateway | Fait | `POST /storage/upload-url`, `POST /storage/files/:id/confirm`, `GET /storage/files/:id` ; `fileIds` relayés par les routes post, event et user |
-| Infrastructure | Fait | `deploy` : MinIO et ClamAV (`storage-infra`), base PostgreSQL de `ms-storage` ; `ci-tools` : `minio`, `minio-init`, `clamd` en local |
-| Client mobile | Fait en partie | `nativapp/src/api/storage/` et `use-post-images.ts` |
-| Publication du résultat de scan aux consommateurs | **À vérifier** | `Streams.STORAGE_FILE_SCANNED`, `STORAGE_FILE_REJECTED` et `STORAGE_ATTACHMENT_REJECTED` existent dans `shared`, mais `FILE_SCAN_RESULT_TARGET_SERVICES` reste `[]` dans `domain-storage` (`origin/main`, 0.12.9) : le pusher d'outbox ignore une ligne `event_queue` sans cible. Effet à confirmer à l'exécution |
-| Nettoyage et purge des orphelins | **Non réalisé** | Le type de job `storage.cleanup_files` existe dans `messaging`, mais `worker-storage` ne contient que le handler de scan |
+| gRPC contracts of the storage service | Done | `proto-registry`: `GenerateUploadUrl`, `ConfirmUpload`, `ConfirmFileAttachment`, `DeleteFile`, `GetFileMetadata`, `VerifyFilesExist` (deprecated) |
+| `ms-storage` | Done | Command and query controllers in `ms-storage/src/modules/storage/controllers/` |
+| Domain and pipeline | Done | `npm-packages`: `domain-storage`, `storage-pipeline` (S3, signed POST, magic bytes, clamd, re-encoding), `storage-client` |
+| Asynchronous scan | Done | `worker-storage`: handler `scan-file.handler.ts` (job `storage.scan_file`) |
+| Attachment and release | Done | `post-processor-storage`: creation, cover or avatar replacement, entity deletion, `user.deleted` |
+| API Gateway | Done | `POST /storage/upload-url`, `POST /storage/files/:id/confirm`, `GET /storage/files/:id`; `fileIds` relayed by the post, event and user routes |
+| Infrastructure | Done | `deploy`: MinIO and ClamAV (`storage-infra`), `ms-storage` PostgreSQL database; `ci-tools`: `minio`, `minio-init`, `clamd` locally |
+| Mobile client | Partly done | `nativapp/src/api/storage/` and `use-post-images.ts` |
+| Publishing the scan result to consumers | Done | Fixed in `domain-storage` 0.14.20: `storage.file_scanned`, `storage.file_rejected` and `storage.attachment_rejected` now name their streams (`FILE_SCANNED_TARGET_SERVICES`, `FILE_REJECTED_TARGET_SERVICES`, `ATTACHMENT_REJECTED_TARGET_SERVICES`); previously the empty `FILE_SCAN_RESULT_TARGET_SERVICES` made the outbox pusher skip them. `ms-storage`, `worker-storage` and `post-processor-storage` depend on `^0.14.20` |
+| Cleanup and orphan purge | Done | `worker-storage`: handler `cleanup-files.handler.ts` (job `storage.cleanup_files`); `deploy`: CronJob `ms-storage-purge` (`apps/base/ms-storage/cronjob-purge.yaml`, every 15 minutes) that writes the job into `jobs_outbox` |
 
-Les scénarios de panne ([11](11-scenarios-de-panne.md)) et le détail des vagues ([10](10-plan-implementation.md)) n'ont pas été revérifiés ligne à ligne.
+The failure scenarios ([11](11-scenarios-de-panne.md)) and the details of the waves ([10](10-plan-implementation.md)) were not re-checked line by line.
 
-## Principe en une phrase
+## In one sentence
 
-Le client uploade **directement** sur S3 (MinIO en local) via une URL signée, vers une **quarantaine privée**. `ms-storage` est le **seul propriétaire** des fichiers (métadonnées, scan, cycle de vie). Les services métiers (`ms-post`, `ms-event`, `ms-user`) ne manipulent que des **`file_id`**, jamais d'octets ni d'URL stockées.
+The client uploads **directly** to S3 (MinIO locally) through a signed URL, into a **private quarantine**. `ms-storage` is the **sole owner** of files (metadata, scan, lifecycle). Business services (`ms-post`, `ms-event`, `ms-user`) only handle **`file_id` values**, never bytes or stored URLs.
 
 ## Navigation
 
-Lecture recommandée dans l'ordre :
+Recommended reading order:
 
-| # | Document | Contenu |
+| # | Document | Content |
 | :--- | :--- | :--- |
-| 01 | [État des lieux](01-etat-des-lieux.md) | Ce qui existe dans le code, ce qui manque, ce qui est cassé. |
-| 02 | [Architecture cible](02-architecture-cible.md) | Composants, responsabilités, buckets, clés d'objets, modes SYNC / ASYNC, pipeline. |
-| 03 | [Cycle de vie d'un fichier](03-cycle-de-vie-fichier.md) | `FileStatus`, `ScanStatus`, réservation, confirmation, règle d'émission du résultat, concurrence. |
-| 04 | [Flux Post](04-flux-post.md) | Images d'un post (ASYNC, le post attend ses médias). |
-| 05 | [Flux Event](05-flux-event.md) | Photo d'un événement (ASYNC, l'événement reste visible). |
-| 06 | [Flux Avatar et Badge](06-flux-avatar.md) | Photo de profil et icône de badge (SYNC). |
-| 07 | [Nettoyage et orphelins](07-nettoyage-et-orphelins.md) | Libération des fichiers, suppression de compte, purge, lifecycle S3. |
-| 08 | [Contrats et évolutions](08-contrats-et-evolutions.md) | Protobuf, `messaging`, `shared`, `domain-*`, schéma SQL, configuration. |
-| 09 | [Sécurité](09-securite.md) | Menaces, propriété, mapping des erreurs, traçabilité. |
-| 10 | [Plan d'implémentation](10-plan-implementation.md) | Vagues de travail, respect de la règle du STOP. |
-| 11 | [Scénarios de panne](11-scenarios-de-panne.md) | Comportement quand un composant est indisponible, limites connues. |
+| 01 | [Current state](01-etat-des-lieux.md) | What exists in the code, what is missing, what is broken. |
+| 02 | [Target architecture](02-architecture-cible.md) | Components, responsibilities, buckets, object keys, SYNC / ASYNC modes, pipeline. |
+| 03 | [File lifecycle](03-cycle-de-vie-fichier.md) | `FileStatus`, `ScanStatus`, reservation, confirmation, result emission rule, concurrency. |
+| 04 | [Post flow](04-flux-post.md) | Post images (ASYNC, the post waits for its media). |
+| 05 | [Event flow](05-flux-event.md) | Event photo (ASYNC, the event stays visible). |
+| 06 | [Avatar and badge flow](06-flux-avatar.md) | Profile picture and badge icon (SYNC). |
+| 07 | [Cleanup and orphans](07-nettoyage-et-orphelins.md) | Releasing files, account deletion, purge, S3 lifecycle. |
+| 08 | [Contracts and changes](08-contrats-et-evolutions.md) | Protobuf, `messaging`, `shared`, `domain-*`, SQL schema, configuration. |
+| 09 | [Security](09-securite.md) | Threats, ownership, error mapping, traceability. |
+| 10 | [Implementation plan](10-plan-implementation.md) | Work waves, compliance with the STOP rule. |
+| 11 | [Failure scenarios](11-scenarios-de-panne.md) | Behavior when a component is unavailable, known limits. |
 
-## Vue d'ensemble
+## Overview
 
 ```mermaid
 flowchart LR
     F[nativapp] -->|HTTPS| GW[api-gateway]
-    F -->|"POST signé"| S3Q[("S3 privé : quarantine/")]
+    F -->|"Signed POST"| S3Q[("Private S3: quarantine/")]
     GW -->|gRPC| ST[ms-storage]
     GW -->|gRPC| MS["ms-post / ms-event / ms-user"]
     MS -->|"gRPC ConfirmFileAttachment"| ST
     ST --> DB[("PostgreSQL ms_storage.files")]
     ST -->|jobs_outbox| OB[outbox-storage]
     OB -->|BullMQ| W[worker-storage]
-    W -->|"scan + ré-encodage"| S3Q
-    W -->|"version propre"| S3P[("S3 public")]
+    W -->|"scan + re-encoding"| S3Q
+    W -->|"clean version"| S3P[("Public S3")]
     W --> DB
-    MS -->|"event_queue : created, replaced, deleted"| RS{{Redis Streams}}
+    MS -->|"event_queue: created, replaced, deleted"| RS{{Redis Streams}}
     RS --> PPS[post-processor-storage]
     PPS --> DB
     OB -->|"storage.file_scanned / rejected"| RS
@@ -68,33 +68,34 @@ flowchart LR
     F -->|GET| S3P
 ```
 
-## Décisions prises
+## Decisions made
 
-1. **Upload direct S3 par POST signé** (policy `content-length-range`), signé avec un endpoint joignable par le téléphone. Les octets ne transitent jamais par `api-gateway` ni par les microservices.
-2. **Un seul circuit d'upload. Traitement SYNC par défaut, ASYNC si le fichier est volumineux** (au-delà du seuil SYNC de son `EntityType`) **ou si le traitement synchrone échoue techniquement**. Le mode est décidé par `domain-storage` selon `EntityType` et la taille déclarée, jamais par le client. L'avatar et le badge restent toujours SYNC.
-3. **Quarantaine obligatoire** : tout upload arrive dans le bucket privé. Seule une version scannée et ré-encodée est copiée dans le bucket public, qui n'autorise que `GetObject` anonyme.
-4. **Les services métiers stockent des `file_id`**, jamais d'URL. L'URL publique est déterministe et calculée à la lecture.
-5. **Rattachement synchrone par défaut, asynchrone si `ms-storage` est indisponible.** `ConfirmFileAttachment` réserve les fichiers (propriété, type, état vérifiés, idempotent, deadline 2 s). Si `ms-storage` ne répond pas, le post ou l'événement est créé quand même et `post-processor-storage` valide puis rattache les fichiers à partir de l'événement de création. Le rattachement définitif (`ATTACHED`) découle toujours de cet événement, émis dans la même transaction que l'écriture de l'entité.
-6. **Les ids d'entités sont calculés avant l'écriture** à partir d'une clé d'idempotence fournie par le client. Ils survivent aux fallbacks et aux réessais.
-7. **Le résultat du scan n'est diffusé que pour un fichier `ATTACHED`**, par celle des deux transitions (fin de scan, confirmation du rattachement) qui arrive en second. L'entité métier existe donc toujours quand son post-processor reçoit le résultat.
-8. **Les transitions de rattachement sont commutatives** : l'ordre d'arrivée des événements entre streams n'a pas d'incidence sur l'état final.
-9. **`post-processor-storage` est le point unique de rattachement et de libération** (création, remplacement, suppression, échec de saga, suppression de compte).
-10. **Modèle et repository `files` dans `@volontariapp/domain-storage`**, comme pour les autres domaines. Le pipeline de traitement (S3, clamd, ré-encodage) vit dans un package d'infrastructure séparé.
-11. **`avatar_file_id` remplace `logo_path`**, **`icon_file_id` remplace `icon_path`**. Les anciens champs sont dépréciés.
-12. **SVG refusé** pour les icônes de badge. Les administrateurs fournissent un PNG.
+1. **Direct S3 upload through a signed POST** (`content-length-range` policy), signed with an endpoint reachable from the phone. The bytes never go through `api-gateway` or the microservices.
+2. **A single upload path. SYNC processing by default, ASYNC if the file is large** (above the SYNC threshold of its `EntityType`) **or if synchronous processing fails technically**. The mode is decided by `domain-storage` from the `EntityType` and the declared size, never by the client. Avatars and badges always stay SYNC.
+3. **Mandatory quarantine**: every upload lands in the private bucket. Only a scanned and re-encoded version is copied to the public bucket, which only allows anonymous `GetObject`.
+4. **Business services store `file_id` values**, never URLs. The public URL is deterministic and computed at read time.
+5. **Synchronous attachment by default, asynchronous if `ms-storage` is unavailable.** `ConfirmFileAttachment` reserves the files (ownership, type and state checked, idempotent, 2 s deadline). If `ms-storage` does not answer, the post or event is created anyway and `post-processor-storage` validates then attaches the files from the creation event. The final attachment (`ATTACHED`) always follows from that event, emitted in the same transaction as the entity write.
+6. **Entity ids are computed before the write** from an idempotency key provided by the client. They survive fallbacks and retries.
+7. **The scan result is only broadcast for an `ATTACHED` file**, by whichever of the two transitions (end of scan, attachment confirmation) arrives second. The business entity therefore always exists when its post-processor receives the result.
+8. **Attachment transitions are commutative**: the arrival order of events across streams does not affect the final state.
+9. **`post-processor-storage` is the single point of attachment and release** (creation, replacement, deletion, saga failure, account deletion).
+10. **The `files` model and repository live in `@volontariapp/domain-storage`**, as for the other domains. The processing pipeline (S3, clamd, re-encoding) lives in a separate infrastructure package.
+11. **`avatar_file_id` replaces `logo_path`**, **`icon_file_id` replaces `icon_path`**. The old fields are deprecated.
+12. **SVG is refused** for badge icons. Administrators provide a PNG.
 
-## Décisions ouvertes
+## Open decisions
 
-| Sujet | Proposition | Impact |
+| Topic | Proposal | Impact |
 | :--- | :--- | :--- |
-| Seuil de taille du mode SYNC | 1 Mo pour tous les types, à ajuster après mesure de la durée du pipeline | `domain-storage`, `nativapp` |
-| Event pendant le scan de sa photo | Visible avec placeholder | `ms-event`, `pp-event`, front |
-| Modification des médias d'un post existant | Non supportée au MVP | `ms-post` |
-| Contenus d'un utilisateur supprimé | Tous ses fichiers sont libérés, sauf les icônes de badge | `pp-storage`, RGPD |
-| Données existantes de `logo_path` / `icon_path` | Audit du contenu avant migration | `domain-user` |
-| Déclenchement de la purge périodique | `CronJob` Kubernetes qui écrit un job dans `jobs_outbox` | `deploy`, `ms-storage` |
-| Rate limiting de la gateway | Chantier préalable, inexistant aujourd'hui | `api-gateway` |
+| SYNC mode size threshold | 1 MB for every type, to adjust after measuring the pipeline duration | `domain-storage`, `nativapp` |
+| Event while its photo is being scanned | Visible with a placeholder | `ms-event`, `pp-event`, front end |
+| Editing the media of an existing post | Not supported in the MVP | `ms-post` |
+| Content of a deleted user | All their files are released, except badge icons | `pp-storage`, GDPR |
+| Existing `logo_path` / `icon_path` data | Audit the content before migrating | `domain-user` |
+| Gateway rate limiting | Prerequisite workstream, does not exist today | `api-gateway` |
 
-## Problèmes connus, reportés après le MVP
+The periodic purge trigger, previously listed here, is decided and implemented (Kubernetes `CronJob` that writes a job into `jobs_outbox`, see the progress table).
 
-La dernière revue a relevé 7 problèmes importants (P1 à P7) et quelques points mineurs, tous liés à des pannes, des courses rares ou la purge. Ils ne bloquent pas les cas de succès et sont détaillés, avec leur correction prévue, dans [11-scenarios-de-panne.md](11-scenarios-de-panne.md), section 3. Deux d'entre eux dépassent le stockage et concernent toute la plateforme : la perte d'événements en DLQ (P2) et le bug `job:outbox:failure` (P4).
+## Known issues, postponed after the MVP
+
+The last review found 7 significant issues (P1 to P7) and a few minor points, all related to failures, rare races or the purge. They do not block the success paths and are detailed, with their planned fix, in [11-scenarios-de-panne.md](11-scenarios-de-panne.md), section 3. Two of them go beyond storage and concern the whole platform: losing events in the DLQ (P2) and the `job:outbox:failure` bug (P4, still present on 2026-12-02, see [C3](../architecture/C3-Async-Patterns-And-Flows.md)).
