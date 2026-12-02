@@ -1,128 +1,127 @@
-# Structure du Monorepo (NPM Packages)
+# Monorepo Structure (NPM Packages)
 
-L'architecture microservices de Volontariapp pose un défi majeur : comment partager du code métier (ex: le typage d'un Événement, la logique de validation, les algorithmes de filtrage) entre le `ms-event`, l'`outbox-event` et le `post-processor-event` sans dupliquer ce code dans 3 dépôts différents ?
+A microservice architecture raises a major question: how do you share business code (for example the type of an event, validation logic, filtering rules) between `ms-event`, `outbox-event` and `post-processor-event` without duplicating it across 3 repositories?
 
-La solution retenue est le **Monorepo central** hébergé dans le dépôt [**npm-packages**](https://github.com/Volontariapp/npm-packages).
+Volontariapp answers with a **central monorepo** hosted in the [**npm-packages**](https://github.com/Volontariapp/npm-packages) repository.
 
-## La Mutualisation par "Domaine"
+## Sharing by "Domain"
 
-Dans le diagramme [C2](C2-Containers.md), le composant `domain_npm` est classé dans le périmètre **Partagé** de l'infrastructure. 
-Il contient des packages métier (ex: `@volontariapp/domain-event`) qui encapsulent toute l'intelligence fonctionnelle.
+In the [C2](C2-Containers.md) diagram, the `domain_npm` component belongs to the **shared** scope.
+It contains business packages (for example `@volontariapp/domain-event`) that encapsulate the domain logic.
 
-### Qu'est-ce qu'un "Domain Package" ?
-Un package de domaine (ex: `packages/domain-event`) n'est pas un serveur, il ne tourne pas. C'est une bibliothèque pure (Node.js/TypeScript) qui définit :
-- Les **Entités** (ex: la classe `Event`).
-- Les **Value Objects** (ex: `EventId`, `Location`).
-- Les **Services Métier** (Logique métier pure, ex: `CalculateEventDistanceService`).
-- Les **Repositories Abstraits** (Interfaces, implémentées ensuite par TypeORM dans les runners).
+### What is a "domain package"?
+A domain package (for example `packages/domain-event`) is not a server and does not run on its own. It is a plain Node.js/TypeScript library that defines, for its domain:
+- **Entities** and **models** (TypeORM models for PostgreSQL, or Neo4j mappings for `domain-social`).
+- **Value objects** (for example `EventLocation` in `domain-event`).
+- **Business services** (pure business logic).
+- **Repositories**: concrete repositories (for example `PostgresEventRepository` in `domain-event`, Neo4j repositories in `domain-social`) that the microservice and its runners instantiate on their own database connection.
 
-### Comment est-il consommé ?
-Le Microservice (API) et les Runners (Outbox, Workers, Post-Processors) d'un même domaine installent ce package comme une simple dépendance via `yarn` (ex: `yarn add @volontariapp/domain-event`).
+### How is it consumed?
+The API microservice and the runners (outbox, worker, post-processor) of a domain install the package as a regular dependency with `yarn` (for example `yarn add @volontariapp/domain-event`).
 
-**Avantages :**
-- **DRY (Don't Repeat Yourself)** : La logique de validation d'un champ ou de calcul n'est écrite qu'une seule fois.
-- **Cohérence** : Les Workers d'arrière-plan utilisent rigoureusement les mêmes structures de données que le Microservice API. Si un champ est ajouté à une entité, TypeScript garantit que toutes les briques de la chaîne asynchrone s'alignent.
+**Benefits:**
+- **DRY (Don't Repeat Yourself)**: the validation of a field or a calculation is written only once.
+- **Consistency**: background workers use exactly the same data structures as the API microservice. If a field is added to an entity, TypeScript ensures that every part of the asynchronous chain stays aligned.
 
-## Structure du Dépôt `npm-packages`
+## Layout of the `npm-packages` Repository
 
-Ce dépôt contient également tous les utilitaires transverses du framework de Volontariapp :
+The repository also contains all the cross-cutting utilities of the Volontariapp internal framework:
 
 ```text
 npm-packages/
 ├── packages/
-│   │  # Domaines (un par microservice métier)
-│   ├── domain-user/       # Intelligence fonctionnelle du domaine User (badges, score d'impact, suppression de compte)
-│   ├── domain-event/      # Intelligence fonctionnelle du domaine Event
-│   ├── domain-post/       # Intelligence fonctionnelle du domaine Post (posts, commentaires, médias)
-│   ├── domain-social/     # Intelligence fonctionnelle du domaine Social (graphe Neo4j)
-│   ├── domain-storage/    # Fichiers : entités, cycle de vie, règles de rattachement, repository PostgreSQL
-│   ├── domain-ranking/    # Classement : modèles, repositories, services de scoring purs
-│   │  # Contrats et messagerie
-│   ├── contracts/         # Contrats gRPC et DTO web générés / partagés (compatibles front)
-│   ├── contracts-nest/    # Intégration NestJS des contrats gRPC
-│   ├── messaging/         # Types de jobs (BullMQ) et d'événements (Redis Streams)
-│   ├── shared/            # Enums partagés (dont `Streams`), utilitaires globaux
-│   │  # Framework interne des microservices
-│   ├── outbox/            # Cœur du pattern Transactional Outbox (polling, retry)
-│   ├── workers/           # Classes de base BullMQ (BaseWorker, audit des jobs)
-│   ├── post-processors/   # Classes de base des consommateurs de Redis Streams (circuit breaker, DLQ)
-│   ├── database/          # Entités et modèles communs (outbox, audit), utilitaires PostgreSQL / Neo4j
-│   ├── bridge/            # Fournisseurs de connexion aux bases
-│   ├── bridge-nest/       # Intégration NestJS de bridge (TypeORM)
-│   ├── config/            # Système de configuration centralisé (Env vars)
-│   ├── errors/            # Registre centralisé des erreurs (codes HTTP / gRPC)
-│   ├── errors-nest/       # Filtres d'exceptions NestJS
-│   ├── validation-nest/   # Utilitaires de validation NestJS
-│   ├── health-check/      # Vérification de santé des connexions
-│   ├── health-check-nest/ # Wrapper NestJS de health-check
-│   ├── logger/            # Logger partagé, masquage des données personnelles, corrélation de traces
-│   ├── monitoring/        # Observabilité (OpenTelemetry)
-│   ├── auth/              # Authentification (tokens, token interne)
-│   ├── crypto/            # Chiffrement, hachage, génération de jetons
-│   │  # Stockage de fichiers
-│   ├── storage-client/    # Client gRPC NestJS vers ms-storage (ConfirmFileAttachment)
-│   ├── storage-pipeline/  # Client S3, signature POST, magic bytes, scanner clamd, transformation d'images
-│   │  # Outillage
-│   ├── eslint-config/     # Configuration ESLint partagée (flat config)
-│   └── testing/           # Utilitaires de test
-└── ci-tools/              # Sous-module Git pour le outillage CI/CD et l'infra locale
+│   │  # Domains (one per business microservice)
+│   ├── domain-user/       # User domain logic (badges, impact score, account deletion)
+│   ├── domain-event/      # Event domain logic
+│   ├── domain-post/       # Post domain logic (posts, comments, media)
+│   ├── domain-social/     # Social domain logic (Neo4j graph)
+│   ├── domain-storage/    # Files: entities, lifecycle, attachment rules, PostgreSQL repository
+│   ├── domain-ranking/    # Ranking: models, repositories, pure scoring services
+│   │  # Contracts and messaging
+│   ├── contracts/         # Generated and shared gRPC contracts and web DTOs (frontend compatible)
+│   ├── contracts-nest/    # NestJS integration of the gRPC contracts
+│   ├── messaging/         # Job (BullMQ) and event (Redis Streams) types, saga gather registry
+│   ├── shared/            # Shared enums (including `Streams`), global utilities, scoring calculator
+│   │  # Microservice internal framework
+│   ├── outbox/            # Core of the Transactional Outbox pattern (polling, retry)
+│   ├── workers/           # BullMQ base classes (BaseWorker, job audit)
+│   ├── post-processors/   # Base classes of Redis Streams consumers (circuit breaker, DLQ)
+│   ├── database/          # Common entities and models (outbox, audit), PostgreSQL / Neo4j utilities
+│   ├── bridge/            # Database connection providers
+│   ├── bridge-nest/       # NestJS integration of bridge (TypeORM)
+│   ├── config/            # Centralized configuration system (env vars)
+│   ├── errors/            # Central error registry (HTTP / gRPC codes)
+│   ├── errors-nest/       # NestJS exception filters
+│   ├── validation-nest/   # NestJS validation utilities
+│   ├── health-check/      # Connection health checks
+│   ├── health-check-nest/ # NestJS wrapper of health-check
+│   ├── logger/            # Shared logger, personal data masking, trace correlation
+│   ├── monitoring/        # Observability (OpenTelemetry)
+│   ├── auth/              # Authentication (access and internal tokens, gRPC guard)
+│   ├── crypto/            # Encryption, hashing, token generation
+│   │  # File storage
+│   ├── storage-client/    # NestJS gRPC client for ms-storage (ConfirmFileAttachment)
+│   ├── storage-pipeline/  # S3 client, POST signing, magic bytes, clamd scanner, image transformation
+│   │  # Tooling
+│   ├── eslint-config/     # Shared ESLint configuration (flat config)
+│   └── testing/           # Test utilities
+└── ci-tools/              # Git submodule for CI/CD tooling and local infrastructure
 ```
 
-## Couplage Modéré (Trade-off)
+## Moderate Coupling (Trade-off)
 
-- En théorie puriste des Microservices, le partage de code est parfois déconseillé (principe du "Shared Nothing") pour éviter qu'une modification d'une librairie ne casse tous les services.
-- **Le Compromis Volontariapp** : Le code partagé est limité à l'intérieur de **frontières bien définies**. Le `ms-user` n'utilise pas le `@volontariapp/domain-event`. Le partage s'effectue verticalement (API -> Worker -> Post-Processor d'un même domaine) plutôt qu'horizontalement. Quant aux librairies techniques (`@volontariapp/outbox`), elles s'apparentent à un framework interne d'entreprise, versionné et testé rigoureusement.
+- In strict microservice theory, sharing code is often discouraged ("shared nothing") so that a library change cannot break every service.
+- **The Volontariapp compromise**: shared code stays within **well-defined boundaries**. `ms-user` does not use `@volontariapp/domain-event`. Sharing is vertical (API, worker and post-processor of the same domain) rather than horizontal. Technical libraries (`@volontariapp/outbox` and the like) act as a versioned and tested internal framework.
 
 ---
 
-## Le Cycle de Propagation CI/CD & La Règle du Stop Immédiat
+## The CI/CD Propagation Cycle and the STOP Rule
 
-Dans une architecture distribuée multi-repo, la gestion des dépendances partagées exige une discipline de fer. Il est formellement interdit de modifier un consommateur (`ms-*`, `api-gateway`, runners) tant que la version amont du paquet n'a pas été effectivement compilée et publiée par la CI.
+In a multi-repo architecture, shared dependencies require strict discipline. A consumer (`ms-*`, `api-gateway`, runners) must not be modified until the upstream package version has actually been built and published by CI.
 
-### 1. La Cascade depuis `proto-registry` (Contrats gRPC)
+### 1. The cascade from `proto-registry` (gRPC contracts)
 
-`proto-registry` est la Source Unique de Vérité (SSOT) des contrats Protobuf gRPC. Cependant, les microservices ne consomment pas directement des fichiers `.proto` bruts : ils consomment les paquets `@volontariapp/contracts` et `@volontariapp/contracts-nest` générés en TypeScript.
+`proto-registry` is the single source of truth for the Protobuf gRPC contracts. Microservices do not consume raw `.proto` files: they consume the generated TypeScript packages `@volontariapp/contracts` and `@volontariapp/contracts-nest`.
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant DEV as Développeur / Agent
+    participant DEV as Developer / agent
     participant PROTO as proto-registry
-    participant CI_PROTO as CI GitHub Actions (proto)
+    participant CI_PROTO as GitHub Actions CI (proto)
     participant NPM as npm-packages
-    participant CI_NPM as CI GitHub Actions (npm)
-    participant REG as Registre GitHub Packages
+    participant CI_NPM as GitHub Actions CI (npm)
+    participant REG as npm registry
     participant CONSUMER as Microservices (ms-*, api-gateway)
 
-    DEV->>PROTO: 1. Modifie les contrats (.proto) & vérifie buf lint
-    DEV->>DEV: 2. STOP IMMÉDIAT (attente de push / merge)
-    PROTO->>CI_PROTO: 3. Push / Merge sur main
-    CI_PROTO->>NPM: 4. Génère le code TS & ouvre automatiquement une PR dans npm-packages
-    Note over NPM,CI_NPM: 5. Revue & merge de la PR générée dans npm-packages
-    NPM->>CI_NPM: 6. Merge sur main (ou PR snapshot)
-    CI_NPM->>REG: 7. Publication de @volontariapp/contracts@<version>
-    Note over DEV,CONSUMER: 8. REPRISE : Seulement maintenant les microservices peuvent être mis à jour
+    DEV->>PROTO: 1. Edit the contracts (.proto), check buf lint and buf breaking
+    DEV->>DEV: 2. STOP (wait for push / merge)
+    PROTO->>CI_PROTO: 3. Push / merge on main
+    CI_PROTO->>NPM: 4. Generate the TS code and automatically open a PR in npm-packages
+    Note over NPM,CI_NPM: 5. Review and merge the generated PR in npm-packages
+    NPM->>CI_NPM: 6. Merge on main (or snapshot on the PR)
+    CI_NPM->>REG: 7. Publish @volontariapp/contracts@<version>
+    Note over DEV,CONSUMER: 8. RESUME: only now can the microservices be updated
     CONSUMER->>REG: 9. yarn up @volontariapp/contracts@<version>
-    DEV->>CONSUMER: 10. Adaptation du code des controllers et clients gRPC
+    DEV->>CONSUMER: 10. Adapt the gRPC controllers and clients
 ```
 
-### 2. Le Cycle Direct dans `npm-packages`
+### 2. The direct cycle in `npm-packages`
 
-Lorsqu'une modification porte directement sur un package de `npm-packages` (ex: `messaging`, `shared`, `domain-user`, `database`) :
+When a change targets a package of `npm-packages` directly (for example `messaging`, `shared`, `domain-user`, `database`):
 
-1. **Édition locale** : Modifications apportées exclusivement dans `npm-packages/packages/<nom-du-package>/`.
-2. **Build local** : Validation stricte via `yarn build` et `yarn test` au sein de `npm-packages`.
-3. **Changeset** : Création obligatoire de l'entrée de versioning via `yarn changeset add`.
-4. **🛑 STOP IMMÉDIAT ET ABSOLU** :
-   - Le développeur ou l'agent **S'ARRÊTE IMMÉDIATEMENT**.
-   - **Interdiction formelle** de toucher aux microservices consommateurs.
-   - **Interdiction formelle** de tenter de compiler les consommateurs en avance ou d'injecter des bricolages de types (`as unknown as Type`, `any`, `@ts-ignore`).
-   - Le code est poussé sur une branche et une Pull Request est ouverte.
-5. **Publication CI** :
-   - Sur la PR, la CI GitHub Actions publie automatiquement une **version snapshot** (ex: `@volontariapp/messaging@1.4.2-snapshot-pr-28.0`).
-   - Lors du merge sur `main`, la CI publie la **version finale release**.
-6. **Reprise du travail dans les consommateurs** :
-   - Une fois la version publiée par la CI, on se place dans le microservice consommateur.
-   - On met à jour la dépendance : `yarn up @volontariapp/<package>@<version-snapshot>` (ou version définitive).
-   - On adapte le code consommateur avec des types 100% réels et vérifiés par le compilateur TypeScript.
-
+1. **Local edit**: changes are made only in `npm-packages/packages/<package-name>/`.
+2. **Local build**: validated with `yarn build` and `yarn test` in `npm-packages`.
+3. **Changeset**: create the versioning entry with `yarn changeset add`, then apply the bump with `yarn changeset version`, once per branch (CI checks that `CHANGELOG.md` contains the version in `package.json`).
+4. **STOP**:
+   - The developer or agent **stops immediately**.
+   - Consumer microservices must not be touched.
+   - No attempt to build consumers ahead of time and no type workarounds (`as unknown as Type`, `any`, `@ts-ignore`).
+   - The code is pushed to a branch and a pull request is opened.
+5. **CI publication** (public npm registry, `registry.npmjs.org`):
+   - On the PR, GitHub Actions publishes a **snapshot version** `<version>-snap-<short sha>` under the `next` dist-tag (for example `@volontariapp/messaging@2.17.1-snap-a1b2c3d`) and lists it in a PR comment.
+   - On merge to `main`, CI publishes the **final release**.
+6. **Resuming work in the consumers**:
+   - Once CI has published the version, move to the consumer microservice.
+   - Update the dependency: `yarn up @volontariapp/<package>@<snapshot-version>` (or the final version). Snapshot versions must not be merged into a consumer's `main` (the `validate-package-versions` action of `ci-tools` rejects them).
+   - Adapt the consumer code with real types checked by the TypeScript compiler.

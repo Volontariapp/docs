@@ -1,99 +1,101 @@
-# C4 - Deployment & Infrastructure (GitOps)
+# C4 - Deployment and Infrastructure (GitOps)
 
-Volontariapp a fait le choix d'une infrastructure **GitOps** centralisée. Le dépôt [**deploy**](https://github.com/Volontariapp/deploy) est la Source Unique de Vérité (SSOT) de l'état du cluster.
+Volontariapp uses a centralized **GitOps** infrastructure. The [**deploy**](https://github.com/Volontariapp/deploy) repository is the single source of truth for the state of the cluster.
 
-Toute modification de l'infrastructure de production ne se fait jamais manuellement avec des commandes `kubectl` ; elle passe par une Pull Request sur le dépôt `deploy`. Le contrôleur ArgoCD se charge ensuite de synchroniser l'état du cluster Kubernetes (K3s).
+Changes to the production infrastructure are made through a pull request on the `deploy` repository rather than with manual `kubectl` commands. The ArgoCD controller then synchronizes the state of the Kubernetes (K3s) cluster.
 
-## L'Architecture "App-of-Apps"
+## The "App of Apps" Architecture
 
-L'infrastructure est modulaire. ArgoCD déploie une application racine qui elle-même pointe vers d'autres applications :
+The infrastructure is modular. ArgoCD deploys a root application that points to other applications (`infrastructure/argocd/bootstrap/` and `infrastructure/argocd/apps/prod/`):
 
 ```mermaid
 graph TD
-    subgraph "GitOps Engine"
-        Git["Git Repo 'deploy'"] -- Webhook/Polling --> Argo["ArgoCD Controller"]
+    subgraph "GitOps engine"
+        Git["Git repo 'deploy'"] -- Webhook/Polling --> Argo["ArgoCD controller"]
     end
 
-    subgraph "Core Infrastructure"
+    subgraph "Core infrastructure"
         Argo --> CM["Cert-Manager"]
         Argo --> SS["Sealed Secrets"]
         Argo --> NP["Network Policies"]
-        Argo --> TR["Traefik Ingress"]
+        Argo --> TR["Traefik ingress"]
     end
 
-    subgraph "Persistence Layer (Databases)"
-        Argo --> PG["PostgreSQL (une base par microservice)"]
-        Argo --> RD["Redis (Shared & Dedicated)"]
-        Argo --> NJ["Neo4j Graph DB"]
+    subgraph "Persistence layer (databases)"
+        Argo --> PG["PostgreSQL (one database per microservice)"]
+        Argo --> RD["Redis (shared and dedicated)"]
+        Argo --> NJ["Neo4j graph DB"]
     end
 
-    subgraph "Storage Layer (fichiers)"
+    subgraph "Storage layer (files)"
         Argo --> MIO["MinIO (S3)"]
         Argo --> CLM["ClamAV (clamd)"]
     end
 
     subgraph "Observability"
-        Argo --> DD["Datadog Agent"]
+        Argo --> DD["Datadog agent"]
     end
 
-    subgraph "Application Layer"
+    subgraph "Application layer"
         Argo --> AG["API Gateway"]
-        Argo --> MS["Microservices Ecosystem (user, event, post, social, storage, ranking, ws + Runners, Processors)"]
-        Argo --> MCP["mcp-meta-indexer"]
+        Argo --> MS["Microservices (user, event, post, social, storage, ranking, ws) with their outbox, worker and post-processor"]
+        Argo --> TS["traffic-simulator"]
     end
 ```
 
-## Organisation du dépôt `deploy`
+## Layout of the `deploy` Repository
 
-| Dossier | Contenu |
+| Folder | Content |
 | :--- | :--- |
-| `apps/base/` | Manifests de base de chaque composant : `api-gateway`, `ms-user`, `ms-event`, `ms-post`, `ms-social`, `ms-storage`, `ms-ranking`, `ws-service`, `minio`, `clamd`, `mcp-meta-indexer`. Un microservice regroupe ses Deployments : API, outbox, worker et post-processor. |
-| `apps/overlays/prod/` | Surcharges de production (Kustomize) : base PostgreSQL du service (`db-postgres/`), Sealed Secrets, ingress, et `storage-infra` pour MinIO et ClamAV. |
-| `infrastructure/` | Socle du cluster : `argocd`, `databases` (Redis, Neo4j et PostgreSQL de `ms-user`, `ms-event`, `ms-post`, `ms-social`, `ws-service` ; ceux de `ms-storage` et `ms-ranking` sont dans leur overlay `db-postgres/`), `monitoring` (agent Datadog), `namespaces`, `security` (cert-manager, Network Policies, Sealed Secrets, Traefik, quotas). |
-| `submodules/` | Sous-modules Git des dépôts applicatifs, épinglés sur le commit déployé (mis à jour par la CI, action `update-deploy` de `ci-tools`). |
+| `apps/base/` | Base manifests of each component: `api-gateway`, `ms-user`, `ms-event`, `ms-post`, `ms-social`, `ms-storage`, `ms-ranking`, `ws-service`, `traffic-simulator`, `minio`, `clamd`, `mcp-meta-indexer`. A microservice groups its Deployments: API, outbox, worker and post-processor (`ws-service`: API, outbox and its dedicated Redis; `ms-storage` also has the `ms-storage-purge` CronJob). `apps/base/kustomization.yaml` does not list `mcp-meta-indexer`, and no ArgoCD application references it: its manifest is present but not applied by this tree. |
+| `apps/overlays/prod/` | Production overlays (Kustomize): each service's PostgreSQL database for `ms-storage` and `ms-ranking` (`db-postgres/`), Sealed Secrets, ingress, `shared-infra` (shared Redis and secrets) and `storage-infra` for MinIO and ClamAV. |
+| `infrastructure/` | Cluster foundation: `argocd`, `databases` (Redis, Neo4j and the PostgreSQL databases of `ms-user`, `ms-event`, `ms-post`, `ms-social` and `ws-service`; those of `ms-storage` and `ms-ranking` are in their `db-postgres/` overlay), `monitoring` (Datadog agent, dashboards, monitors), `namespaces`, `security` (cert-manager, Network Policies, Sealed Secrets, Traefik, resource quotas). |
+| `submodules/` | Git submodules of the application repositories, pinned to the deployed commit (updated by CI through the `update-deploy` action of `ci-tools`). |
 
-## Sécurité & Conformité Zéro-Confiance
+## Security and Zero-Trust Compliance
 
-Le cluster K3s est hautement sécurisé, adoptant les standards **PSA (Pod Security Admissions) Restricted**.
+The K3s cluster follows the **PSA (Pod Security Admission) Restricted** standard.
 
 ### 1. Pod Security Standards (PSS)
-Tous les namespaces imposent les contraintes suivantes pour empêcher toute élévation de privilège ou compromission du nœud hôte :
-- **Non-Root Execution** : Aucun container ne s'exécute en tant que `root` (utilisateur 0).
-- **ReadOnly Root Filesystem** : Le système de fichiers est en lecture seule (seuls les dossiers de données ou `/tmp` sont montés en `emptyDir`).
-- **No Privilege Escalation** : Interdit par défaut.
-- **Seccomp** : Profil `RuntimeDefault` avec effacement de toutes les capabilities (`drop: ["ALL"]`).
+Workloads apply the following constraints to prevent privilege escalation or compromise of the host node:
+- **Non-root execution**: no container runs as `root` (user 0).
+- **Read-only root filesystem**: the filesystem is read-only (only data folders or `/tmp` are mounted as `emptyDir`).
+- **No privilege escalation**: forbidden by default.
+- **Seccomp**: `RuntimeDefault` profile with all capabilities dropped (`drop: ["ALL"]`).
 
-### 2. Sealed Secrets (Cryptographie Asymétrique)
-Plutôt que de versionner des mots de passe en clair dans Git (ou de s'appuyer sur des variables d'environnement CI peu traçables), Volontariapp utilise **Bitnami Sealed Secrets**.
-Les secrets de développement ou de production sont chiffrés localement avec la clé publique du cluster (via `kubeseal`). Seul le contrôleur dans Kubernetes détient la clé privée capable de les déchiffrer en objets `Secret` natifs lors du déploiement.
+### 2. Sealed Secrets (asymmetric cryptography)
+Rather than storing plain-text passwords in Git (or relying on hard-to-audit CI environment variables), Volontariapp uses **Bitnami Sealed Secrets**.
+Secrets are encrypted locally with the cluster's public key (through `kubeseal`). Only the controller in Kubernetes holds the private key that can decrypt them into native `Secret` objects at deployment time.
 
-### 3. Network Policies (Default-Deny)
-Une politique stricte de blocage total (Default-Deny) empêche le trafic latéral.
-Même au sein du même namespace de production, le microservice `ms-user` ne peut pas contacter la base de données de `ms-social` (`neo4j`). Les flux Egress et Ingress sont explicitement listés par labels. L'accès direct d'un microservice vers l'Internet ouvert est généralement bloqué, excepté pour des appels nécessaires identifiés.
+### 3. Network Policies (default deny)
+A default-deny policy blocks lateral traffic.
+Even within the production namespace, `ms-user` cannot reach the `ms-social` database (`neo4j`). Egress and ingress flows are listed explicitly by label. Direct access from a microservice to the open Internet is blocked, except for identified required calls (for example Jev for `worker-ranking`).
 
-### 4. Gestion des Certificats TLS (Cert-Manager & Cloudflare)
-- **Ingress Controller** : Traefik assure la terminaison TLS et le routage des noms de domaine.
-- **Certificats Automatisés** : Gérés par **Cert-Manager** via le **DNS-01 Challenge** avec l'API **Cloudflare** et Let's Encrypt.
-- **Sécurisation du Token DNS** : Le jeton API Cloudflare est stocké dans un SealedSecret (`cloudflare-api-token-secret`) et déchiffré à la volée pour permettre le renouvellement automatique sans intervention humaine.
-
----
-
-## Résilience : Séquençage de Démarrage (InitContainers)
-
-Dans un cluster Kubernetes massivement parallèle, les bases de données (PostgreSQL, Neo4j) mettent souvent plus de temps à démarrer que les microservices NestJS (surtout les *Standalone Contexts* très rapides).
-Pour éviter les crashs en boucle (`CrashLoopBackOff`), chaque déploiement inclut un **InitContainer** (via `busybox`). 
-Cet InitContainer "ping" le port TCP de la base de données (ex: `nc -zv ms-social-db-postgresql 5432`) dans une boucle d'attente (Wait-For) avant de laisser le conteneur applicatif principal démarrer.
-
-Cette approche garantit un démarrage propre et une auto-cicatrisation fluide en cas de perte partielle de la couche de persistance.
+### 4. TLS certificate management (Cert-Manager and Cloudflare)
+- **Ingress controller**: Traefik handles TLS termination and host routing.
+- **Automated certificates**: managed by **Cert-Manager** through the **DNS-01 challenge** with the **Cloudflare** API and Let's Encrypt.
+- **DNS token protection**: the Cloudflare API token is stored in a SealedSecret (`cloudflare-api-token-secret`) and decrypted on the fly so that renewal is automatic.
 
 ---
 
-## Injections Sécurisées & Tooling Avancé
+## Resilience: Startup Ordering (InitContainers)
 
-### 1. Patchs Kustomize & Wrappers d'Initialisation
-Pour les composants tiers complexes dont les images officielles attendent des identifiants dans des formats non standards (ex: Neo4j qui exige la syntaxe `neo4j/<password>` dans la variable `NEO4J_AUTH`), un wrapper Kustomize (script bash léger) assemble dynamiquement les variables issues des SealedSecrets avant de lancer le démon principal.
+In a Kubernetes cluster, databases (PostgreSQL, Neo4j) and Redis often take longer to start than the NestJS services.
+To avoid restart loops (`CrashLoopBackOff`), the Deployments include an **InitContainer** (`busybox`).
+This InitContainer checks the TCP port of the dependency (for example `nc -zv ms-user-db-postgresql 5432`, or `nc -zv redis-master 6379` for the runners) in a wait loop before the main application container starts.
 
-### 2. Sidecar Git-Sync pour l'Intelligence IA (`mcp-meta-indexer`)
-Le serveur `mcp-meta-indexer` s'exécute sur le cluster sans que le code source des dépôts applicatifs ne soit intégré dans son image Docker (principe de séparation du code et du runtime) :
-- Un conteneur sidecar `git-sync` (image officielle Kubernetes) clone en HTTPS récursif le dépôt [`deploy`](https://github.com/Volontariapp/deploy) et ses sous-modules toutes les 60 secondes vers un volume partagé `emptyDir` (`/code`).
-- Le pod `mcp-meta-indexer` lit directement ce volume en mémoire vive pour maintenir son index AST et causal à jour avec zéro latence.
+This gives a clean startup and lets pods recover on their own after a partial loss of the persistence layer.
+
+---
+
+## Secure Injection and Tooling
+
+### 1. Kustomize patches and startup wrappers
+For third-party components whose official images expect credentials in a non-standard format (for example Neo4j, which requires `neo4j/<password>` in the `NEO4J_AUTH` variable), a Kustomize patch wraps the startup command: a small shell command builds the variable from the SealedSecret values before starting the main daemon (`apps/overlays/prod/ms-social/db-neo4j/neo4j-security-patch.yaml`).
+
+### 2. Git-sync sidecar for `mcp-meta-indexer`
+The `mcp-meta-indexer` manifest (`apps/base/mcp-meta-indexer/deployment.yaml`) runs the indexer without baking the application source code into its Docker image:
+- A `git-sync` sidecar container (`registry.k8s.io/git-sync/git-sync`) clones the [`deploy`](https://github.com/Volontariapp/deploy) repository and its submodules into a shared `emptyDir` volume (`/code`).
+- The `mcp-meta-indexer` container reads this volume (working directory `/code/deploy`) to keep its index up to date.
+
+As noted above, this manifest is not listed in `apps/base/kustomization.yaml`.
