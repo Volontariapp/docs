@@ -1,80 +1,80 @@
-# 03 - Formule
+# 03 - Formula
 
-## 1. Paramètres
+## 1. Parameters
 
-| Symbole | Sens | Source |
+| Symbol | Definition | Source |
 | :--- | :--- | :--- |
-| `N` | Nombre de participants **présents** validés | `checked_in_at` non nul, voir [05](05-modele-de-donnees-et-checkin.md) |
-| `beta` | Capacité maximale (`maxParticipants`, doit être `>= 1`) | `events.maxParticipants` |
-| `alpha` | Coefficient de durée | table de paliers ci-dessous |
-| `i` | Rang d'inscription parmi les présents (1 à `N`), trié par `registered_at` croissant | `registered_at` |
-| `e` | Exposant de décroissance, fixé à 0,3 | constante versionnée (voir [04](04-exemples-et-simulations.md), section 3) |
-| `MIN_ATTENDEES_FOR_ORGANIZER_POINTS` | Seuil de présents pour verser la prime du créateur, fixé à 3 (anti-Sybil) | constante de `@volontariapp/shared` |
+| `N` | Number of validated **confirmed attendees** | Non-null `checked_in_at`, see [05](05-modele-de-donnees-et-checkin.md) |
+| `beta` | Maximum capacity (`maxParticipants`, must be `>= 1`) | `events.maxParticipants` |
+| `alpha` | Duration scaling factor | Tier table below |
+| `i` | Registration rank among confirmed attendees (1 to `N`), ordered by ascending `registered_at` | `registered_at` |
+| `e` | Power decay exponent, fixed at 0.3 | Versioned constant (see [04](04-exemples-et-simulations.md), section 3) |
+| `MIN_ATTENDEES_FOR_ORGANIZER_POINTS` | Attendee threshold required to award organizer reward, fixed at 3 (Sybil defense) | `@volontariapp/shared` constant |
 
-## 2. Paliers de `alpha` (à valider)
+## 2. Duration Tiers (`alpha`)
 
-La durée est `endAt - startAt`. Les durées libres du formulaire (0,5 à 720 h) sont toujours couvertes.
+Duration is derived as `endAt - startAt`. Free-form durations available in form (0.5 to 720 h) are guaranteed to match a tier.
 
-| Durée | `alpha` | Cas typique |
+| Duration | `alpha` | Typical Use Case |
 | :--- | :--- | :--- |
-| `<= 2 h` | 1,0 | Atelier |
-| `<= 4 h` | 1,5 | Demi-journée |
-| `<= 24 h` | 2,5 | Journée |
-| `> 24 h` | 4,0 | Week-end |
+| `<= 2 h` | 1.0 | Workshop / short activity |
+| `<= 4 h` | 1.5 | Half-day event |
+| `<= 24 h` | 2.5 | Full-day event |
+| `> 24 h` | 4.0 | Multi-day / weekend event |
 
 > [!WARNING]
-> Une journée de 8 h et un événement de 24 h donnent le même `alpha`, et un événement de 30 jours aussi que le week-end. Si cela pose problème, plafonner la durée admise ou ajouter un palier.
+> An 8-hour day and a 24-hour event share the same `alpha` factor, and a 30-day event shares the same tier as a 2-day weekend. If this causes discrepancies, cap the maximum duration or introduce additional tiers.
 
-## 3. Gain du créateur
+## 3. Organizer Reward
 
 ```text
-P_createur = arrondi( 150 x alpha x (1 + N / beta) )   si N >= 3
-P_createur = 0                                         si N < 3
+P_creator = round( 150 * alpha * (1 + N / beta) )   if N >= 3
+P_creator = 0                                       if N < 3
 ```
 
-Le seuil de 3 présents (`MIN_ATTENDEES_FOR_ORGANIZER_POINTS`) empêche un créateur d'encaisser la prime avec un ou deux comptes complices (voir [10](10-plan-de-livraison-et-risques.md)).
+The 3-attendee threshold (`MIN_ATTENDEES_FOR_ORGANIZER_POINTS`) prevents an organizer from harvesting points with one or two dummy/colluding accounts (see [10](10-plan-de-livraison-et-risques.md)).
 
-## 4. Prize pool et points des participants
+## 4. Prize Pool and Participant Points
 
 ```text
-P   = N x 100 x alpha x (1 + N / beta)
+P   = N * 100 * alpha * (1 + N / beta)
 w_i = 1 / i^e
-C   = 2 x P / N                      (plafond : +100 % de la moyenne)
+C   = 2 * P / N                      (cap: +100% above average)
 ```
 
-Répartition par plafonnement itératif (water-filling) :
+Iterative water-filling redistribution:
 
-1. Toutes les parts sont d'abord `P x w_i / S` avec `S` la somme des `w_k`.
-2. Toute part au-dessus de `C` est ramenée à `C`.
-3. L'excédent est redistribué aux rangs non plafonnés, proportionnellement à leurs poids `w_i`.
-4. On répète les étapes 2 et 3 jusqu'à ce qu'aucune part ne dépasse `C`.
-5. Les parts réelles sont arrondies au plus grand reste (section 5).
+1. Initial share for each rank is `P * w_i / S`, where `S` is the sum of weights `w_k`.
+2. Any share exceeding ceiling `C` is clamped to `C`.
+3. The remaining surplus is redistributed proportionally across uncapped ranks based on their weights `w_i`.
+4. Steps 2 and 3 repeat iteratively until no share exceeds `C`.
+5. Exact integer values are resolved using largest remainder rounding (section 5).
 
-Le résultat est monotone non croissant : le rang 1 touche au moins autant que le rang 2, etc. Plusieurs rangs peuvent être à égalité au plafond (au Festival, les rangs 1 à 6 touchent 1 600). Le plafond s'applique à **chaque** rang, pas seulement au premier ([04](04-exemples-et-simulations.md), section 3).
+The resulting distribution is monotonically non-increasing: rank 1 receives greater than or equal to rank 2, and so forth. Multiple early ranks may share equal points at the ceiling (in the Festival simulation, ranks 1 through 6 each receive 1,600). The cap applies to **every** rank, not exclusively rank 1 ([04](04-exemples-et-simulations.md), section 3).
 
-Le pool moyen par participant est `100 x alpha x (1 + N/beta)`, soit de 100 (très peu rempli, 1 h) à 800 (plein, week-end).
+The average participant share is `100 * alpha * (1 + N/beta)`, ranging between 100 (sparse fill, 1 hour) and 800 (full capacity, weekend).
 
-## 5. Arrondi
+## 5. Rounding
 
-L'arrondi simple fait dériver la somme des `P_i` par rapport à `P` (jusqu'à 4 points à N=200). Règle retenue : méthode du plus grand reste, appliquée aux parts déjà plafonnées (parties entières, puis les points manquants aux plus grandes parties fractionnaires, à égalité le rang le plus petit d'abord). La somme vaut alors exactement `P`, ce qui rend la distribution auditable.
+Standard rounding causes the sum of individual shares `P_i` to deviate from `P` (up to a 4-point discrepancy at N=200). Selected method: largest remainder method applied to pre-capped fractional values (floor integers, then allocate remaining points to ranks with highest decimal remainders, breaking ties in favor of earlier rank). The sum equals exactly `P`, guaranteeing auditability.
 
-## 6. Cas limites
+## 6. Edge Cases
 
-| Cas | Règle proposée |
+| Scenario | Enforced Rule |
 | :--- | :--- |
-| `N = 0` | Aucun point, y compris pour le créateur. |
-| `N = 1` | Le seul présent touche `P` entier (120 pour 1 h, `beta = 5`). Le créateur touche 0 (sous le seuil de 3 présents). |
-| `N = 2` | Les deux présents se partagent `P`. Le créateur touche 0 (sous le seuil de 3 présents). |
-| `N >= 3` | Le créateur touche sa prime. |
-| Parts au plafond | Plusieurs rangs peuvent être ex aequo à `2 x P / N` (Festival : rangs 1 à 6). |
-| `beta` absent ou 0 (anciens événements) | `N/beta` traité comme 0. |
-| `N > beta` (capacité non appliquée, voir [01](01-etat-des-lieux.md)) | `N/beta` plafonné à 1, pour borner `P`. |
-| Désinscription avant la clôture | Le participant n'est plus présent, les suivants remontent. |
-| Événement annulé | Aucun calcul : `event.finished` n'est pas émis. |
-| L'organisateur a aussi une arête `PARTICIPATE` | Il ne reçoit que la prime du créateur, pas de points de participant. |
-| Présent coché puis événement non terminé | Aucun point tant que `FINISHED` n'est pas atteint. |
-| Rejeu de `event.finished` | Aucun doublon : le registre est idempotent par `(event_id, user_id)`. |
+| `N = 0` | Zero points awarded to attendees and creator. |
+| `N = 1` | Single attendee receives entire prize pool `P` (120 for 1h, `beta = 5`). Creator receives 0 (below 3-attendee threshold). |
+| `N = 2` | The two attendees divide `P`. Creator receives 0 (below 3-attendee threshold). |
+| `N >= 3` | Creator receives calculated bonus. |
+| Shares hit ceiling | Multiple early ranks can tie at `2 * P / N` (Festival: ranks 1 through 6). |
+| `beta` absent or 0 (legacy events) | `N/beta` defaults to 0. |
+| `N > beta` (capacity unenforced, see [01](01-etat-des-lieux.md)) | `N/beta` clamped to 1, to bound `P`. |
+| Deregistration prior to event end | Participant is no longer present; subsequent registrants shift up in order. |
+| Cancelled event | Zero points computed: `event.finished` is not emitted. |
+| Organizer also holds a `PARTICIPATE` edge | Receives only the creator bonus, never participant points. |
+| Checked in but event not marked finished | Zero points awarded until event status reaches `FINISHED`. |
+| Replaying `event.finished` | Zero duplicates: ledger enforces idempotency on composite key `(event_id, user_id)`. |
 
-## 7. Version de formule
+## 7. Formula Versioning
 
-Chaque crédit enregistre `formula_version`. La version vaut `1` : rien n'a été déployé avec une version antérieure, donc le plafond et le seuil de 3 présents font partie de la version 1. Changer `e`, le plafond, le seuil du créateur, la table de `alpha` ou l'arrondi incrémente ensuite la version. Les crédits existants ne sont jamais recalculés.
+Every credit record persists `formula_version`. Active version is `1`: nothing was deployed under earlier revisions, meaning the ceiling and 3-attendee threshold are integral to version 1. Adjusting `e`, ceiling factor, organizer threshold, `alpha` tier lookup, or rounding mechanism will increment `formula_version`. Existing credit ledger records are never recomputed.

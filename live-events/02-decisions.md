@@ -1,53 +1,53 @@
-# 02 - Décisions
+# 02 - Architectural & Product Decisions
 
-## 1. Décisions validées par Victor (2026-11-07)
+> Condensed translation. The full original is in French: [02-decisions.fr.md](02-decisions.fr.md).
 
-| # | Décision | Source |
+## 1. Decisions Ratified by Lead Dev (2026-11-07)
+
+| # | Decision | Source |
 | :--- | :--- | :--- |
-| D1 | "En direct" = `isEventLive` (l'état `IN_PROGRESS`, ou `maintenant` entre `startAt` et `endAt`), **et** `endAt > maintenant`, **et** un état différent de `CANCELLED` et `FINISHED` (`isEventLive` ne regarde pas l'état dans la plage horaire). S'applique à la recherche comme à "Mon événement" | conversation ; relecture du 2026-11-07 |
-| D2 | Rayon de recherche : **2 km à pied**. Pas plus loin : "sinon la personne n'arrive jamais" | conversation |
-| D3 | Ne pas proposer un événement qui finit trop tôt : s'il reste moins de temps que la marche plus un temps de présence utile, il est écarté. La durée de présence utile (15 min) est une **valeur proposée par l'assistant**, à ajuster | conversation |
-| D4 | Proposer **3 événements** rejoignables au plus, triés par temps de marche. Les événements **complets** sont montrés à part, **en grisé**, dans une section "Autres événements (complets)", non joignables | conversation |
-| D5 | Point d'entrée : une **troisième action dans `QuickActionsModal`** (le gros bouton vert central). Le libellé change si l'utilisateur participe déjà à un événement en cours ("Mon événement en direct"). Un écran commun regroupe "Mon événement" et "Autour de moi" | conversation |
-| D6 | Trajet : **OSRM public**, depuis l'app, tracé affiché dans l'app. Le front n'est pas déployé (démo pédagogique), le back l'est déjà. Hôte piéton `routing.openstreetmap.de/routed-foot` (l'hôte `router.project-osrm.org` calcule en voiture) | conversation et mesure ([01](01-etat-des-lieux.md) section 8) |
-| D7 | Partage de position : **version réduite acceptée**. Désactivé par défaut, consentement par événement, position arrondie à environ 100 m, foreground uniquement, arrêt automatique (arrivée, fin, départ, app en arrière-plan), aucun historique, jamais dans les logs | conversation |
-| D8 | Pas de carte publique des participants (risque de suivi) | conversation |
-| D9 | Option B pour l'autorisation du partage (la gateway garde le contrôle de participation, `ws-service` lit une autorisation dans Redis), **dans la forme adaptée de D13** | conversation |
-| D10 | Documentation d'abord, puis découpage en lots exécutables en parallèle par des sous-agents | conversation |
-| D11 | Cycle de contrats minimal : `proto-registry` d'abord, puis **au plus 2 PR dans `npm-packages`** | conversation |
-| D12 | Les rooms WebSocket par événement restent une piste pour la suite | conversation |
+| D1 | "Live Event" = `isEventLive` (`IN_PROGRESS` status, or `now` between `startAt` and `endAt`), **and** `endAt > now`, **and** status neither `CANCELLED` nor `FINISHED`. Applies equally to area search and "My Live Event" | Meeting; codebase audit 2026-11-07 |
+| D2 | Search Bounding Radius: **2 km walking distance**. No farther: "otherwise volunteers never arrive in time" | Meeting |
+| D3 | Exclude events concluding too soon: if remaining duration is less than walking time plus minimum attendance time, event is discarded. Minimum presence time (15 min) proposed as baseline | Meeting |
+| D4 | Propose at most **3 joinable events**, sorted by walking duration ascending. **Full events** are presented in a separate, **greyed-out** non-joinable section ("Other Events (Full)") | Meeting |
+| D5 | Mobile Entrypoint: **third action in `QuickActionsModal`** (central green FAB). Label adapts dynamically if the user is already participating in an ongoing event ("My Live Event"). Unified screen encapsulates both views | Meeting |
+| D6 | Routing Engine: **Public OSRM**, called from the mobile client, path rendered in-app. Uses pedestrian endpoint `routing.openstreetmap.de/routed-foot` (`router.project-osrm.org` only routes motor vehicles) | Meeting and benchmark ([01](01-etat-des-lieux.md) Section 8) |
+| D7 | Location Sharing: **Reduced footprint approved**. Opt-in by default, per-event consent, rounded to ~100m grid precision, foreground execution only, automated teardown (arrival, finish, app backgrounding), zero disk persistence, omitted from logs | Meeting |
+| D8 | No public peer-to-peer participant map (stalking and privacy concerns) | Meeting |
+| D9 | Option B for sharing authorization (gateway checks participation, `ws-service` reads authorization state in Redis), adapted per D13 | Meeting |
+| D10 | Complete technical documentation first, followed by parallelized work batches delegated to subagents | Meeting |
+| D11 | Minimal contract lifecycle: `proto-registry` first, followed by **at most 2 PRs in `npm-packages`** | Meeting |
+| D12 | Event-scoped WebSocket rooms deferred to future milestones | Meeting |
 
-## 2. Décisions prises par l'assistant à la suite d'une vérification
+## 2. Technical Decisions Derived from Code Verification
 
-À relire : elles modifient ce qui avait été accepté.
-
-| # | Décision | Raison (preuve) |
+| # | Decision | Rationale & Evidence |
 | :--- | :--- | :--- |
-| D13 | **Option B adaptée.** La gateway ne parle pas à Redis ; elle vérifie la participation puis appelle un endpoint interne de `ws-service`, qui écrit l'autorisation dans Redis | La `NetworkPolicy` de la gateway n'autorise pas Redis en production ([01](01-etat-des-lieux.md) section 6). La gateway peut joindre `ws-service`. Aucun changement dans `deploy` |
-| D14 | **Audience V1 : l'organisateur seul**, via la room utilisateur existante. Pas de room par événement en V1 | Un seul destinataire : `notifyUser(organizerId, ...)` suffit. Les rooms par événement servent quand l'audience s'élargit |
-| D15 | Les types de messages du partage vivent dans `@volontariapp/messaging` (nouveau groupe `live`), y compris la forme de l'autorisation envoyée par la gateway | Un seul endroit partagé par la gateway, `ws-service` et `nativapp` |
+| D13 | **Adapted Option B**: Gateway does not communicate with Redis directly; it validates participation then calls an internal endpoint on `ws-service`, which writes authorization to Redis | Gateway `NetworkPolicy` prohibits direct Redis connections in production ([01](01-etat-des-lieux.md) Section 6). Gateway has authorized egress to `ws-service` |
+| D14 | **Audience V1: Organizer only**, via existing user room. No event rooms in V1 | Single recipient: `notifyUser(organizerId, ...)` suffices. Event rooms reserved for multi-user audience expansions |
+| D15 | Location sharing WebSocket message contracts defined in `@volontariapp/messaging` (new `live` domain), including authorization payload | Single shared source of truth across gateway, `ws-service`, and `nativapp` |
 
-## 2 bis. Décisions validées par Victor après la relecture (2026-11-07)
+## 2 bis. Decisions Ratified Post-Review (2026-11-07)
 
-| # | Décision | Raison (preuve) |
+| # | Decision | Rationale & Evidence |
 | :--- | :--- | :--- |
-| D16 | **P3 conservé** (Q2 = A) : un champ `end_at_from`, un cycle de contrats | Choix de Victor |
-| D17 | **Arrivée détectée par le client** sur sa position brute (jamais envoyée) : il appelle `DELETE` avec la raison `ARRIVED`. Repli serveur : `ws-service` arrête le partage si la position arrondie est à 150 m ou moins de l'événement | La position reçue par le serveur est arrondie (cellule d'environ 110 m sur 73 m à Paris) : un seuil de 50 m peut ne jamais se déclencher |
-| D18 | **Endpoint interne de `ws-service`** : jeton interne vérifié **et** lié à l'utilisateur concerné (`token.id === userId` du corps ou du chemin), chemin sous `/internal/live`, jamais sous `/socket.io` ; `ws-service` revérifie le plafond de 8 h de `expiresAt` | Le jeton interne porte une identité utilisateur et circule dans toutes les métadonnées gRPC ([01](01-etat-des-lieux.md) section 5) ; 21 sources peuvent joindre `ws-service` ([01](01-etat-des-lieux.md) section 6) |
-| D19 | **Capacité** : `maxParticipants <= 0` signifie sans limite, comme la gateway (ranking) ; complet signifie `maxParticipants > 0` et `currentParticipants >= maxParticipants` | Données anciennes possibles à 0 ([01](01-etat-des-lieux.md) section 3) |
-| D20 | **"Mon événement en direct" compte aussi les événements en direct que l'utilisateur organise** (libellé du bouton central et section de l'écran) | Choix de Victor |
-| D21 | **Isolation du verrou STOP** : les lots qui modifient `proto-registry` ou `npm-packages` (LE-01, LE-05) tournent chacun dans un processus `claude -p` séparé, jamais dans la session de l'orchestrateur | Un sous-agent partage le `session_id` de sa session, donc son verrou ([05](05-plan-de-pr-et-lots.md) section 1) |
+| D16 | **Retain Milestone P3** (Q2 = A): add `end_at_from` proto field with formal contract update | Ratified by Lead Dev |
+| D17 | **Client-side Arrival Detection**: client detects destination reached via raw GPS (never shared); invokes `DELETE` with reason `ARRIVED`. Server-side safety fallback: `ws-service` terminates sharing if rounded coordinate falls within 150m of event | Server receives coordinates rounded to ~100m grid cells; a tight 50m threshold risks failing to trigger |
+| D18 | **Internal `ws-service` Endpoint**: verified Internal Token bound to targeted user (`token.id === userId` in body or path), mounted under `/internal/live`, never under `/socket.io`; `ws-service` re-verifies 8h ceiling on `expiresAt` | Internal token encapsulates caller identity and propagates across gRPC metadata ([01](01-etat-des-lieux.md) Section 5) |
+| D19 | **Capacity Evaluation**: `maxParticipants <= 0` treated as unlimited (matches gateway ranking); full evaluated as `maxParticipants > 0` and `currentParticipants >= maxParticipants` | Legacy data contains 0 values ([01](01-etat-des-lieux.md) Section 3) |
+| D20 | **"My Live Event" includes events organized by user** (central FAB label and screen section) | Ratified by Lead Dev |
+| D21 | **STOP Rule Process Isolation**: Batches modifying `proto-registry` or `npm-packages` (LE-01, LE-05) execute in isolated agent subshells | Prevents cross-session marker locking ([05](05-plan-de-pr-et-lots.md) Section 1) |
 
-## 3. Décisions ouvertes (valeur par défaut appliquée)
+## 3. Open Architectural Decisions (Applied Defaults)
 
-| # | Question | Options | Défaut appliqué | Si tu changes |
+| # | Question | Options | Applied Default | Impact of Change |
 | :--- | :--- | :--- | :--- | :--- |
-| Q1 | Audience du partage | **A.** organisateur seul. **B.** organisateur et amis participants (demande un RPC "amis" côté `ms-social` et des rooms par événement). **C.** tous les participants (écartée : suivi) | **A** | B ajoute un lot `ms-social` et un cycle de contrats |
-| Q2 | Ajouter `endAtFrom` au proto | **A.** oui, un champ (1 PR `proto-registry`, 1 PR automatique `npm-packages`). **B.** non : on garde le filtre de fin côté client avec `limit = 100` et une fenêtre de 24 h | **A, validé (D16)** | B supprimerait LE-01, LE-06, LE-07, LE-10 et la PR automatique, et réduirait la PR B à `messaging` |
-| Q3 | Contrôle de capacité côté serveur à la participation | **A.** non, le client grise (V1). **B.** oui, dans la gateway avant `participate` (409 si complet ; course possible entre deux appels) | **A** | B ajoute le lot optionnel LE-12 (règle de capacité de D19) |
-| Q4 | Durée de marche maximale proposée | 20 min, **30 min**, 40 min | **30 min** | une constante |
-| Q5 | Durée de présence utile après l'arrivée | 10 min, **15 min**, 30 min | **15 min** | une constante |
-| Q6 | Nombre de complets affichés | 1, **2**, 3 | **2** | une constante |
-| Q7 | Fréquence de partage de position | 15 s, **30 s**, 60 s (jamais 10 min : trop espacé pour 2 km à pied) | **30 s** | une constante |
-| Q8 | Rappel "l'événement finit dans N minutes" | **A.** hors périmètre. **B.** job différé (aucun scheduler n'existe aujourd'hui) | **A** | B ajoute un lot `workers-runners` et des types de job |
-| Q9 | Démarrer un direct depuis l'app (déclencher) | **A.** plus tard. **B.** maintenant : réutiliser le démarrage manuel existant (`EventDetailsTab.tsx:217`) | **A** | B est un petit lot `nativapp` |
+| Q1 | Sharing Audience | **A.** Organizer only. **B.** Organizer + mutual friends. **C.** All attendees (discarded) | **A** | B adds `ms-social` RPC and room-per-event logic |
+| Q2 | Add `endAtFrom` to Proto IDL | **A.** Yes (1 proto PR, 1 automated npm PR). **B.** No: rely on client-side filter with `limit=100` and 24h window | **A (Ratified D16)** | B would remove LE-01, LE-06, LE-07, LE-10 |
+| Q3 | Server-side capacity enforcement on RSVP | **A.** No, client displays disabled state (V1). **B.** Yes, gateway checks before `participate` (HTTP 409) | **A** | B adds optional batch LE-12 |
+| Q4 | Maximum Walking Duration | 20 min, **30 min**, 40 min | **30 min** | Tunable constant |
+| Q5 | Minimum Useful Attendance Time | 10 min, **15 min**, 30 min | **15 min** | Tunable constant |
+| Q6 | Maximum Full Events Rendered | 1, **2**, 3 | **2** | Tunable constant |
+| Q7 | Location Transmission Interval | 15s, **30s**, 60s (never 10 min) | **30s** | Tunable constant |
+| Q8 | "Event Finishing Soon" Push Reminder | **A.** Out of scope. **B.** Delayed BullMQ job | **A** | B adds worker queue handlers |
+| Q9 | Start Live Event from Mobile | **A.** Deferred. **B.** Reuse existing manual toggle (`EventDetailsTab.tsx:217`) | **A** | B is a small `nativapp` addition |

@@ -1,71 +1,71 @@
-# 07 - Contrats et impacts par dépôt
+# 07 - Contracts and Repository Impacts
 
 > [!CAUTION]
-> Règle du STOP ([AGENTS.md](../../AGENTS.md), section 1). La séquence est stricte : `proto-registry`, puis PR automatique dans `npm-packages`, puis publication CI, puis seulement les services consommateurs. Un hook interdit l'édition des `ms-*`, de la gateway, de `ws-service`, `nativapp` et des runners après une modification amont dans la même session.
+> STOP rule ([AGENTS.md](../../AGENTS.md), section 1). Sequence must be followed strictly: `proto-registry`, automated PR into `npm-packages`, CI publication, then consuming downstream services. An automated hook prevents editing `ms-*`, gateway, `ws-service`, `nativapp`, and runners following upstream changes in the same session.
 
-Les chemins marqués "exploré" n'ont pas été relus ce jour : à revérifier avec `mesh-mcp` (`analyze_grpc`, `analyze_impact`, `find_dependents`) avant de coder.
+Paths annotated as "explored" were not re-read today: re-verify using `mesh-mcp` (`analyze_grpc`, `analyze_impact`, `find_dependents`) prior to writing code.
 
-## 0. État des PR au 2026-10-30
+## 0. PR Status as of 2026-10-30
 
-Branche `feat/scoring-event-points` partout, sauf indication contraire.
+Branch `feat/scoring-event-points` across repositories unless otherwise noted.
 
-| Dépôt | PR | État |
+| Repository | PR | Status |
 | :--- | :--- | :--- |
-| `proto-registry` | #37 | mergée |
-| `npm-packages` | #277 | mergée (`shared` 0.18.0) |
-| `ms-user` | #76 | ouverte |
-| `ms-social` | #55 | ouverte |
-| `ms-event` | #78 | ouverte |
-| `workers-runners` | #50 | ouverte |
-| `post-processors-runner` | #55 | ouverte |
-| `api-gateway` | #85 | ouverte |
-| `nativapp` | #87 | ouverte |
+| `proto-registry` | #37 | merged |
+| `npm-packages` | #277 | merged (`shared` 0.18.0) |
+| `ms-user` | #76 | open |
+| `ms-social` | #55 | open |
+| `ms-event` | #78 | open |
+| `workers-runners` | #50 | open |
+| `post-processors-runner` | #55 | open |
+| `api-gateway` | #85 | open |
+| `nativapp` | #87 | open |
 
-Points d'attention :
+Points requiring attention:
 
-- Le DTO de création de `ms-event` envoie encore `awardedImpactScore = 0`, car le contrat `CreateEventCommand` exige le champ. Le retirer demande un changement de `proto-registry`, donc la règle du STOP.
-- `api-gateway` ne vérifie pas l'organisateur et s'appuie sur `ms-social`. La PR `ms-social` #55 doit être mergée avant ou avec `api-gateway` #85.
-- La méthode `isEventCreator` de `domain-social` est livrée par une PR `npm-packages` distincte (correctif de plafond et de création directe). Elle suit la règle du STOP avant d'être consommée.
-- Le verrouillage du check-in à `FINISHED` n'est pas appliqué dans `ms-social` (pas d'état d'événement). Point ouvert dans [10](10-plan-de-livraison-et-risques.md).
+- `ms-event` creation DTO still sends `awardedImpactScore = 0` because the `CreateEventCommand` contract marks the field as mandatory. Removing it requires a `proto-registry` contract change governed by the STOP rule.
+- `api-gateway` does not independently verify organizer permissions and relies on `ms-social`. The `ms-social` PR #55 must be merged prior to or simultaneously with `api-gateway` #85.
+- The `isEventCreator` helper in `domain-social` is delivered via a distinct `npm-packages` PR (ceiling and direct creation fix). It obeys the STOP rule prior to being consumed downstream.
+- Check-in lock upon reaching `FINISHED` is not enforced in `ms-social` (it maintains no event lifecycle state). Open decision documented in [10](10-plan-de-livraison-et-risques.md).
 
-## 1. Vague 1 : `proto-registry`
+## 1. Wave 1: `proto-registry`
 
-| Changement | Fichier |
+| Change | File |
 | :--- | :--- |
-| RPC `SetEventAttendance` (écriture, `ms-social`) | `proto-registry/proto/volontariapp/social/social.services.proto` (exploré) |
-| RPC de lecture des présents ordonnés : `GetEventAttendees` avec `registeredAt` | idem |
-| Messages `registeredAt` / `checkedInAt` dans la liste des participants (affichage du check-in) | proto social |
-| Champ `scoring_version` de l'événement (lecture seule) | `event.proto` |
-| `awardedImpactScore` : champ conservé, retiré de la saisie (`CreateEventCommand`), non supprimé du fil | `event.command.proto:17` (exploré) |
+| RPC `SetEventAttendance` (mutation, `ms-social`) | `proto-registry/proto/volontariapp/social/social.services.proto` (explored) |
+| RPC to read ordered confirmed attendees: `GetEventAttendees` with `registeredAt` | same |
+| Messages `registeredAt` / `checkedInAt` in participant list (check-in display) | social proto |
+| Event `scoring_version` field (read-only) | `event.proto` |
+| `awardedImpactScore`: field retained, removed from input (`CreateEventCommand`), retained on the wire | `event.command.proto:17` (explored) |
 
-Vérifications : `buf lint`, `buf breaking --against '.git#branch=main'`. Pas de renumérotation. Le retrait de la saisie se fait en rendant le champ optionnel côté serveur (ignoré), pas en le supprimant du proto (voir `volontariapp-proto-contract-evolution`).
+Verifications: `buf lint`, `buf breaking --against '.git#branch=main'`. Do not renumber field tags. Removing input is achieved by making the field optional server-side (ignored), never by deleting it from the proto (see `volontariapp-proto-contract-evolution`).
 
-## 2. Vague 2 : `npm-packages`
+## 2. Wave 2: `npm-packages`
 
-| Package | Changement |
+| Package | Change |
 | :--- | :--- |
-| `messaging` | `IEventFinishedPayload` : ajouter `startAt`, `endAt`, `maxParticipants`, `organizerId`. Optionnels pour tolérer les anciens messages (`messaging/src/events/event/payloads.ts:49-54`, exploré). Payload `user.impact_score_credited` : ajouter `role`, `rank` optionnels. |
-| `shared` | Fonction pure `computeEventScoring` et table de paliers `alpha` (lieu proposé, voir [README](README.md)). |
-| `domain-social` | `createParticipation` avec `registeredAt`, `setAttendance`, lecture des présents ordonnés (`neo4j-participation.repository.ts:89-98`, lu). |
-| `domain-event` | `changeStateWithEventFinished` : payload enrichi (`postgres-event.repository.ts:300-304`, lu). Création sans score saisi. |
-| `domain-user` | `ImpactScoreCreditModel` : colonnes `role`, `rank`, `formula_version`, `event_pool`. |
-| `contracts`, `contracts-nest` | Régénérés par la CI depuis `proto-registry`. Ne pas éditer. |
+| `messaging` | `IEventFinishedPayload`: add optional `startAt`, `endAt`, `maxParticipants`, `organizerId` to preserve backward compatibility with in-flight messages (`messaging/src/events/event/payloads.ts:49-54`, explored). Payload `user.impact_score_credited`: add optional `role`, `rank`. |
+| `shared` | Pure function `computeEventScoring` and duration tier table `alpha` (recommended location, see [README](README.md)). |
+| `domain-social` | `createParticipation` with `registeredAt`, `setAttendance`, ordered attendee reader (`neo4j-participation.repository.ts:89-98`, reviewed). |
+| `domain-event` | `changeStateWithEventFinished`: enriched payload (`postgres-event.repository.ts:300-304`, reviewed). Creation without input score. |
+| `domain-user` | `ImpactScoreCreditModel`: columns `role`, `rank`, `formula_version`, `event_pool`. |
+| `contracts`, `contracts-nest` | Regenerated by CI from `proto-registry`. Do not edit directly. |
 
-Pour chaque package : `yarn build`, `yarn test`, `yarn changeset add`, `yarn changeset version` une fois par branche, puis STOP jusqu'à la publication CI.
+For each package: `yarn build`, `yarn test`, `yarn changeset add`, `yarn changeset version` once per branch, then STOP until CI publication.
 
-## 3. Vague 3 : services
+## 3. Wave 3: Downstream Services
 
-| Dépôt | Changement |
+| Repository | Change |
 | :--- | :--- |
-| `ms-social` | Contrôleur et handler `SetEventAttendance` et lecture des présents (CQRS, voir `volontariapp-grpc-microservice`). Contrôle : l'appelant est l'organisateur ou un admin (`EventOrganizerPolicy`, PR #55). Le verrou à `FINISHED` n'y est pas appliqué. |
-| `ms-event` | DTO de création sans score. Marquer `scoring_version`. Vérifier l'application de la capacité à l'inscription (point non vérifié, [01](01-etat-des-lieux.md)). |
-| `ms-user` | Migration "Expand" du registre de crédits (`volontariapp-db-migration`) : colonnes nullables, aucun backfill, puis `yarn meta sync-migrations`. |
-| `post-processors-runner/post-processor-user` | `ImpactScoreCrediter` : lire les présents, appeler `computeEventScoring`, créditer participants et créateur, brancher l'ancien chemin pour les événements sans `scoring_version`. Mettre à jour `EventFinishedImpactScorePostProcessor` et son client social. |
-| `api-gateway` | Route de check-in (sans contrôle de l'organisateur, délégué à `ms-social`) ; retirer le score du DTO de création ; exposer l'estimation si elle n'est pas calculée côté client (`volontariapp-api-gateway`). |
-| `ws-service` | Aucun changement obligatoire. À vérifier avec `analyze_impact` sur `user.impact_score_credited`. |
-| `nativapp` | Voir [08](08-impacts-nativapp.md). |
-| `deploy` | Aucun a priori : pas de nouveau déployable. |
+| `ms-social` | Controller and handler for `SetEventAttendance` and ordered attendee query (CQRS, see `volontariapp-grpc-microservice`). Authorization: caller must be organizer or admin (`EventOrganizerPolicy`, PR #55). `FINISHED` lock not enforced here. |
+| `ms-event` | Creation DTO without input score. Set `scoring_version`. Verify capacity enforcement during registration (unverified assumption, [01](01-etat-des-lieux.md)). |
+| `ms-user` | "Expand" migration for credit ledger (`volontariapp-db-migration`): nullable columns, no backfill, then `yarn meta sync-migrations`. |
+| `post-processors-runner/post-processor-user` | `ImpactScoreCrediter`: read attendees, invoke `computeEventScoring`, credit participants and organizer, route legacy path for events lacking `scoring_version`. Update `EventFinishedImpactScorePostProcessor` and its social service client. |
+| `api-gateway` | Check-in route (without organizer authorization check, delegated to `ms-social`); remove score from creation DTO; expose estimation endpoint if not computed client-side (`volontariapp-api-gateway`). |
+| `ws-service` | No mandatory changes. Verify using `analyze_impact` on `user.impact_score_credited`. |
+| `nativapp` | See [08](08-impacts-nativapp.md). |
+| `deploy` | No expected changes: no new deployable units. |
 
-## 4. Skills et mémoire
+## 4. Skills and Agent Memory
 
-Après les changements de code, lancer `python3 .agents/skills/volontariapp-skill-evolution/scripts/evolve.py plan` pour la liste des skills à relire (notamment `volontariapp-implement-async-event-flow`, `volontariapp-grpc-microservice`, `volontariapp-db-migration`).
+Following code modifications, run `python3 .agents/skills/volontariapp-skill-evolution/scripts/evolve.py plan` to list skills requiring review (in particular `volontariapp-implement-async-event-flow`, `volontariapp-grpc-microservice`, `volontariapp-db-migration`).

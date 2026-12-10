@@ -1,13 +1,13 @@
-# 06 - Flux asynchrone
+# 06 - Asynchronous Flow
 
-Le flux réutilise le pipeline existant des crédits (voir [01](01-etat-des-lieux.md)) et le patron de [C3](../architecture/C3-Async-Patterns-And-Flows.md) : outbox transactionnel, Redis Streams, post-processor, WebSocket.
+The flow reuses the existing credit pipeline (see [01](01-etat-des-lieux.md)) and the architecture pattern documented in [C3](../architecture/C3-Async-Patterns-And-Flows.md): transactional outbox, Redis Streams, post-processor, WebSocket.
 
-## 1. Séquence
+## 1. Sequence
 
 ```mermaid
 sequenceDiagram
   autonumber
-  participant Org as Créateur (nativapp)
+  participant Org as Creator (nativapp)
   participant GW as api-gateway
   participant MSo as ms-social
   participant MEv as ms-event
@@ -16,50 +16,50 @@ sequenceDiagram
   participant MU as ms-user (PostgreSQL)
   participant WS as ws-service
 
-  Org->>GW: coche les présents
+  Org->>GW: marks attendees present
   GW->>MSo: SetEventAttendance
   Org->>GW: PATCH /events/:id/state FINISHED
   GW->>MEv: ChangeEventState
-  MEv->>MEv: UPDATE state + outbox event.finished (même transaction)
-  MEv-->>RS: outbox runner publie
+  MEv->>MEv: UPDATE state + outbox event.finished (same transaction)
+  MEv-->>RS: outbox runner publishes
   RS->>PP: event.finished
-  PP->>MSo: présents ordonnés par registeredAt
-  PP->>PP: calcul pur de la formule
-  loop un crédit par utilisateur
+  PP->>MSo: confirmed attendees ordered by registeredAt
+  PP->>PP: pure formula computation
+  loop one credit per user
     PP->>MU: INSERT orIgnore + increment + outbox user.impact_score_credited
   end
   MU-->>WS: stream USER_IMPACT_SCORE_CREDITED
   WS-->>Org: toast
 ```
 
-## 2. Étapes
+## 2. Steps
 
-1. **Check-in** : voir [05](05-modele-de-donnees-et-checkin.md). Il précède le passage à `FINISHED` et se verrouille avec lui.
-2. **`event.finished` enrichi** : le payload actuel est `{eventId, eventType, awardedImpactScore}` (`postgres-event.repository.ts:300-304`). On y ajoute `startAt`, `endAt`, `maxParticipants`, `organizerId` pour que le consommateur calcule sans rappeler `ms-event`. Le champ `awardedImpactScore` reste, pour les anciens événements.
-3. **Calcul** : fonction pure `computeEventScoring({ attendees, startAt, endAt, maxParticipants })` qui renvoie `{ formulaVersion, pool, organizerPoints, participants: [{ userId, rank, points }] }`. Aucune lecture ni écriture : testable en TDD. Elle est partagée avec `nativapp` pour l'estimation (voir [08](08-impacts-nativapp.md)).
-4. **Crédit idempotent** : `ImpactScoreCrediter` (`impact-score-crediter.service.ts:42-123`) conserve son schéma : `INSERT ... orIgnore` dans `impact_score_credits`, `increment` de `total_impact_score`, ligne outbox `user.impact_score_credited`, tout dans une transaction par utilisateur. Il crédite maintenant des montants différents par utilisateur et ajoute le créateur.
-5. **Notification** : inchangée côté `ws-service`. Le payload `{userId, eventId, scoreIncrement}` suffit pour le toast ; il pourra recevoir `role` et `rank` plus tard.
+1. **Check-in**: see [05](05-modele-de-donnees-et-checkin.md). Occurs prior to transitioning to `FINISHED` and is locked upon transition.
+2. **Enriched `event.finished`**: the legacy payload contains `{eventId, eventType, awardedImpactScore}` (`postgres-event.repository.ts:300-304`). `startAt`, `endAt`, `maxParticipants`, and `organizerId` are added so consumers can compute values without calling back into `ms-event`. `awardedImpactScore` is retained for legacy compatibility.
+3. **Computation**: pure function `computeEventScoring({ attendees, startAt, endAt, maxParticipants })` returning `{ formulaVersion, pool, organizerPoints, participants: [{ userId, rank, points }] }`. No database reads or writes: straightforward to test via TDD. Shared with `nativapp` for client-side estimation (see [08](08-impacts-nativapp.md)).
+4. **Idempotent credit**: `ImpactScoreCrediter` (`impact-score-crediter.service.ts:42-123`) keeps its underlying structure: `INSERT ... orIgnore` into `impact_score_credits`, `increment` on `total_impact_score`, outbox row `user.impact_score_credited`, encapsulated in one transaction per user. It credits differentiated amounts per user and includes the creator.
+5. **Notification**: unchanged in `ws-service`. The payload `{userId, eventId, scoreIncrement}` provides sufficient data for the toast notification; it can optionally accept `role` and `rank` in future iterations.
 
-## 3. Idempotence et reprise
+## 3. Idempotency and Recovery
 
-| Panne | Comportement |
+| Failure Scenario | Expected Behavior |
 | :--- | :--- |
-| Rejeu de `event.finished` | Le registre ignore les couples déjà crédités. Mêmes calcul, mêmes montants, aucun doublon. |
-| Crash au milieu de la boucle | Les crédits faits sont durables, le message est relivré, la boucle reprend sur les manquants. |
-| Check-in modifié entre deux rejeux | Doit être impossible : verrouillé à `FINISHED`. Le verrou n'est pas encore appliqué dans `ms-social` (point ouvert, [05](05-modele-de-donnees-et-checkin.md)). |
-| Poison pill | DLQ, voir `volontariapp-async-remediation`. |
+| Replay of `event.finished` | Ledger ignores already credited `(event_id, user_id)` pairs. Identical calculation, same point values, zero duplicates. |
+| Crash midway through loop | Completed credits persist safely; message is redelivered; loop resumes for remaining pending credits. |
+| Check-in altered between replayed runs | Must be prevented: locked upon reaching `FINISHED`. The lock is not yet enforced in `ms-social` (open decision, [05](05-modele-de-donnees-et-checkin.md)). |
+| Poison pill | Route to DLQ, see `volontariapp-async-remediation`. |
 
 > [!IMPORTANT]
-> Le calcul doit lire les présents dans un ordre stable (`registeredAt` puis `userId`). Sinon un rejeu peut attribuer un autre rang et créditer un montant différent à un utilisateur resté à créditer.
+> The computation must read confirmed attendees in a strictly deterministic order (`registeredAt` ascending, then `userId` ascending). Otherwise a redelivery might assign different ranks and credit mismatched amounts to remaining users.
 
-## 4. Pagination des présents
+## 4. Attendee Pagination
 
-`ImpactScoreCrediter` lit déjà les participants par pages via `getAllEventParticipantIds`. Le calcul a besoin de **tous** les présents d'abord (pour `N` et `S`). Pour un événement de 200 à 5 000 personnes cela reste en mémoire, mais la limite de capacité du formulaire (5 000) fixe le pire cas : à confirmer comme borne dure.
+`ImpactScoreCrediter` already reads attendees in pages via `getAllEventParticipantIds`. Computation requires **all** confirmed attendees upfront (to resolve `N` and `S`). For events between 200 and 5,000 attendees, this easily fits in RAM, but the form capacity ceiling (5,000) represents the upper bound to validate against.
 
-## 5. Anciens événements
+## 5. Legacy Events
 
-Les événements sans `scoring_version` suivent l'ancien comportement : crédit uniforme de `awardedImpactScore` aux inscrits, sans prime du créateur. Un événement créé avant le déploiement mais terminé après est donc traité comme ancien. Cela évite de basculer en cours de route un événement dont le créateur avait promis un score visible.
+Events lacking `scoring_version` follow legacy logic: flat credit of `awardedImpactScore` across all registered participants, with zero creator bonus. An event created prior to deployment but finished afterward is treated as legacy. This prevents altering rules mid-flight for an event whose organizer promised an explicit point value.
 
-## 6. Pourquoi pas dans `ms-event`
+## 6. Why Computation Does Not Live in `ms-event`
 
-La formule a besoin de la présence et de l'ordre d'inscription, qui vivent dans `ms-social`. Le calcul dans `ms-event` obligerait un appel gRPC synchrone dans la transaction de changement d'état. Le consommateur asynchrone (`post-processor-user`) possède déjà le client vers `ms-social` et le registre de crédits.
+The formula requires validated attendance and registration order, both stored in `ms-social`. Computing inside `ms-event` would necessitate a synchronous gRPC round-trip within the state transition transaction. The asynchronous consumer (`post-processor-user`) already owns the client to `ms-social` and the credit ledger in `ms-user`.
