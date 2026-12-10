@@ -1,53 +1,53 @@
-# 05 - Modèle de données et check-in
+# 05 - Data Model and Check-in
 
-Modèle de données tel qu'implémenté dans les PR ouvertes (voir [07](07-contrats-et-impacts-par-repo.md)). L'état avant ces PR est décrit dans [01](01-etat-des-lieux.md).
+Data model as implemented in the open PRs (see [07](07-contrats-et-impacts-par-repo.md)). The state prior to these PRs is documented in [01](01-etat-des-lieux.md).
 
-## 1. Inscription : ordre et présence (ms-social, Neo4j)
+## 1. Registration: Order and Attendance (ms-social, Neo4j)
 
-L'arête actuelle `(:SocialUser)-[:PARTICIPATE]->(:SocialEvent)` n'a aucune propriété (`neo4j-participation.repository.ts:89-98`). On lui ajoute :
+The existing relationship `(:SocialUser)-[:PARTICIPATE]->(:SocialEvent)` contains no properties (`neo4j-participation.repository.ts:89-98`). The following properties are added:
 
-| Propriété | Type | Rôle |
+| Property | Type | Role |
 | :--- | :--- | :--- |
-| `registeredAt` | datetime | Posé à la création de l'arête. Sert à ordonner les présents. |
-| `checkedInAt` | datetime, nullable | Posé quand le créateur coche le participant. Vide tant que non présent. |
+| `registeredAt` | datetime | Assigned on relationship creation. Used to sequence confirmed attendees. |
+| `checkedInAt` | datetime, nullable | Set when creator marks participant present. Null while unverified. |
 
-Règles :
+Rules:
 
-- `createParticipation` utilise `MERGE ... ON CREATE SET r.registeredAt = datetime()`. Un `MERGE` rejoué ne modifie pas la date d'origine.
-- Une désinscription supprime l'arête (`deleteParticipation`, lignes `100-108`), donc une réinscription reçoit une nouvelle date et passe en fin de file. C'est voulu : on ne peut pas garder une place.
-- Les arêtes existantes n'ont pas de `registeredAt`. Pour les événements non terminés au déploiement, on les initialise à une date de repli (par exemple la date de migration) avec une règle de départage stable sur `userId`.
-- La lecture ordonnée des présents est une nouvelle requête (`MATCH ... WHERE r.checkedInAt IS NOT NULL RETURN u.userId, r.registeredAt ORDER BY r.registeredAt ASC, u.userId ASC`) avec pagination stable. L'existant (`getEventParticipants`, `197-211`) n'ordonne pas.
-- Un index sur `registeredAt` n'est utile que si les événements sont très grands. À mesurer avant d'en créer un.
+- `createParticipation` uses `MERGE ... ON CREATE SET r.registeredAt = datetime()`. Replaying a `MERGE` does not overwrite the original timestamp.
+- Deregistration deletes the relationship (`deleteParticipation`, lines `100-108`), so re-registering receives a fresh timestamp and moves to the end of the line. This is intentional: participants cannot hold a position.
+- Existing relationships lack `registeredAt`. For events incomplete at deployment time, an initial fallback timestamp is assigned (e.g. migration timestamp) with stable tie-breaking on `userId`.
+- Reading ordered attendees uses a new query (`MATCH ... WHERE r.checkedInAt IS NOT NULL RETURN u.userId, r.registeredAt ORDER BY r.registeredAt ASC, u.userId ASC`) with stable pagination. The legacy query (`getEventParticipants`, `197-211`) lacks ordering.
+- An index on `registeredAt` is only beneficial if events reach massive scale. Benchmark before creating one.
 
 ## 2. Check-in
 
-| Aspect | Décision |
+| Dimension | Decision |
 | :--- | :--- |
-| Qui | Le créateur (organizerId) ou un admin. Le contrôle vit dans `ms-social` (`EventOrganizerPolicy`, `ms-social` PR #55). La recherche du créateur parcourt aujourd'hui les événements créés par l'utilisateur ; une méthode directe `isEventCreator` de `domain-social` est livrée par la PR `npm-packages` du correctif de plafond. |
-| Quand | À partir de `IN_PROGRESS`, jusqu'au passage à `FINISHED`. |
-| Verrouillage | Cible : à `FINISHED`, plus aucune modification, `N` et les rangs deviennent définitifs. **Non appliqué dans `ms-social`**, qui n'a pas d'état d'événement : le verrou reste à placer dans `ms-event` ou à porter par un état d'événement dans `ms-social` (point ouvert, [10](10-plan-de-livraison-et-risques.md)). |
-| Opération | Un RPC par lot : `SetEventAttendance(eventId, userIds[] cochés, userIds[] décochés)`, idempotent. |
-| Contrôle | On ne peut cocher que des utilisateurs ayant une arête `PARTICIPATE`. |
+| Actor | Creator (`organizerId`) or system admin. Access control lives in `ms-social` (`EventOrganizerPolicy`, `ms-social` PR #55). Creator verification currently iterates through events created by the user; a direct `isEventCreator` helper in `domain-social` is delivered by the ceiling fix `npm-packages` PR. |
+| Window | From `IN_PROGRESS` until transition to `FINISHED`. |
+| Locking | Target: upon reaching `FINISHED`, further changes are locked, fixing `N` and ranks definitively. **Not currently enforced in `ms-social`**, which does not track event lifecycle status: lock must be placed in `ms-event` or mirrored via event state in `ms-social` (open decision, [10](10-plan-de-livraison-et-risques.md)). |
+| Operation | Batch RPC: `SetEventAttendance(eventId, userIds[] checked, userIds[] unchecked)`, idempotent. |
+| Validation | Only users with an active `PARTICIPATE` relationship can be marked present. |
 
-## 3. Registre de crédits (ms-user, PostgreSQL)
+## 3. Credit Ledger (ms-user, PostgreSQL)
 
-`impact_score_credits` a aujourd'hui `(event_id, user_id)` en clé, `score`, `created_at`. On ajoute des colonnes nullables (étape "Expand", compatible zero-downtime, voir le playbook `volontariapp-db-migration`) :
+`impact_score_credits` currently uses composite key `(event_id, user_id)` alongside `score`, `created_at`. Nullable columns are added (zero-downtime "Expand" step, see `volontariapp-db-migration` playbook):
 
-| Colonne | Type | Rôle |
+| Column | Type | Role |
 | :--- | :--- | :--- |
-| `role` | `varchar(20)` : `PARTICIPANT` ou `ORGANIZER` | Distingue la prime du créateur. Nullable pour l'historique. |
-| `rank` | `int` nullable | Rang d'inscription parmi les présents. Vide pour le créateur. |
-| `formula_version` | `int` nullable | Version de formule appliquée. Vide pour l'historique. |
-| `event_pool` | `int` nullable | `P` de l'événement, pour auditer la somme. |
+| `role` | `varchar(20)`: `PARTICIPANT` or `ORGANIZER` | Distinguishes creator reward. Nullable for legacy rows. |
+| `rank` | `int` nullable | Registration rank among confirmed attendees. Null for organizer. |
+| `formula_version` | `int` nullable | Formula version applied. Null for legacy rows. |
+| `event_pool` | `int` nullable | Event prize pool `P`, for auditing totals. |
 
-Les quatre colonnes sont nullables, comme dans la migration de `ms-user` PR #76.
+All four columns are nullable, matching the migration in `ms-user` PR #76.
 
-La clé `(event_id, user_id)` reste valable : un utilisateur ne reçoit qu'un crédit par événement (créateur ou participant, jamais les deux, voir [03](03-formule.md)).
+The composite key `(event_id, user_id)` remains valid: a user receives at most one credit per event (organizer or participant, never both, see [03](03-formule.md)).
 
-Index prévu pour les classements périodiques ([09](09-leaderboard.md)) : `(created_at, user_id)`. Il n'est pas créé par la PR #76 et reste pour la tranche S7.
+Planned index for periodic leaderboards ([09](09-leaderboard.md)): `(created_at, user_id)`. Not included in PR #76; scheduled for milestone S7.
 
-## 4. Événement (ms-event)
+## 4. Event (ms-event)
 
-- `awardedImpactScore` : **n'est plus saisi**. Il ne peut pas devenir un "résultat calculé par `ms-event`" car la présence vit dans `ms-social` et le calcul dans `post-processor-user` (voir [06](06-flux-asynchrone.md)). Il reste en base pour l'historique et pour distinguer les anciens événements.
-- Une colonne `scoring_version` nullable sur l'événement marque les événements créés sous la nouvelle règle. Vide : ancien événement, comportement hérité (voir [06](06-flux-asynchrone.md), section 5).
-- La durée n'est pas stockée, elle se dérive de `startAt` et `endAt`.
+- `awardedImpactScore`: **no longer input by creator**. It cannot become a "computed output in `ms-event`" because attendance lives in `ms-social` and computation occurs in `post-processor-user` (see [06](06-flux-asynchrone.md)). It remains in the database for historical auditing and backward compatibility with legacy events.
+- A nullable `scoring_version` column on `events` flags events created under the new formula. Null value indicates legacy event, invoking fallback behavior (see [06](06-flux-asynchrone.md), section 5).
+- Duration is not persisted as a dedicated column; it is derived from `startAt` and `endAt`.

@@ -1,42 +1,42 @@
-# 02 - Problème et principes
+# 02 - Problem and Principles
 
-## 1. Le problème
+## 1. The Problem
 
-Volontariapp vit de la création et de la participation aux événements. Aujourd'hui les points ne motivent ni l'un ni l'autre :
+Volontariapp thrives on event creation and community participation. Currently, points motivate neither:
 
-- Le créateur fixe lui-même les points, donc ils ne mesurent rien et peuvent être gonflés.
-- Tous les inscrits touchent la même chose, quelle que soit la durée, l'effort ou la taille de l'événement.
-- Le créateur ne reçoit aucun point, alors que sans lui l'événement n'existe pas.
-- Rien ne récompense l'engagement précoce, qui est pourtant ce qui remplit un événement.
+- The creator sets point values arbitrarily, rendering points meaningless and subject to artificial inflation.
+- All registered participants receive the same amount, regardless of duration, actual effort, or event scale.
+- The creator receives zero points, despite having organized the event.
+- Early registration receives no reward, even though early commitment is what drives event momentum.
 
-## 2. Objectifs
+## 2. Objectives
 
-1. Des points qui augmentent avec l'effort réel : durée, nombre de présents, taux de remplissage.
-2. Récompenser les premiers inscrits sans créer un fossé : un premier à 40 000 points et les autres à 200 serait décourageant. Le bonus du premier doit être un pourcentage borné de la moyenne.
-3. Récompenser le créateur sur la même logique d'effort, avec une prime comparable à un bon participant, pas écrasante.
-4. Rester simple à expliquer en une phrase à un utilisateur.
-5. Rester calculable de façon asynchrone, idempotente et rejouable (voir [06](06-flux-asynchrone.md)).
+1. Award points that scale with genuine effort: duration, confirmed attendee count, and fill rate.
+2. Reward early registrants without creating an insurmountable gap: an early registrant earning 40,000 points while others get 200 would discourage participation. The first-rank bonus must represent a bounded percentage over average.
+3. Reward the creator based on equivalent effort metrics, with a bonus comparable to a top attendee, rather than an overwhelming margin.
+4. Keep the model easy to explain to an end-user in a single sentence.
+5. Keep calculation strictly asynchronous, idempotent, and replayable (see [06](06-flux-asynchrone.md)).
 
-## 3. Principes de conception
+## 3. Design Principles
 
-| Principe | Application |
+| Principle | Application |
 | :--- | :--- |
-| Le total d'un événement est connu avant de se répartir | Le prize pool `P` ne dépend pas du rang. Les rangs ne font que le répartir : un bonus pour le premier se paie par un retrait aux suivants. |
-| La présence fait foi | Seuls les présents comptent (anti-farming de l'inscription). |
-| Bonus décroissant lent et borné | Poids `w_i = i^-0,3` : décroissance douce, avec chaque part plafonnée à +100 % de la moyenne pour éviter que l'écart du premier grossisse avec `N` (voir [04](04-exemples-et-simulations.md)). |
-| Le créateur ne s'auto-récompense pas | Il ne saisit plus de points et sa prime vient de la formule, versée à partir de 3 présents. |
-| Reproductibilité | Une version de formule (`formula_version`) est stockée avec chaque crédit : changer la formule ne réécrit pas l'historique. |
-| Pas de rétroactivité | Les événements déjà terminés gardent leurs points actuels. |
+| Event total is established before distribution | The prize pool `P` does not depend on participant rank. Ranks only partition it: an early registrant bonus is balanced by fractional reductions across later ranks. |
+| Attendance is authoritative | Only confirmed attendees count (prevents registration farming). |
+| Slow and bounded descending bonus | Weight `w_i = i^-0.3`: gentle decay, with every share capped at +100% above average to prevent the gap from widening disproportionately with `N` (see [04](04-exemples-et-simulations.md)). |
+| Creator cannot self-award points | Creator no longer inputs points; organizer reward derives purely from formula, paid out starting at 3 attendees. |
+| Reproducibility | A formula version (`formula_version`) is stored alongside each credit record: updating the formula does not corrupt history. |
+| No retroactivity | Previously finished events retain their legacy credited points. |
 
-## 4. Pourquoi une formule plutôt qu'une table fixe
+## 4. Why a Formula Rather Than a Static Table
 
-Une table fixe (par exemple 100, 200, 500 points) ne tient pas compte de la taille réelle. La formule ajoute deux effets :
+A static lookup table (such as 100, 200, 500 points) cannot account for real event dynamics. The formula introduces two distinct incentives:
 
-- **Remplissage** : le facteur `(1 + N/beta)` double le pool d'un événement plein par rapport à un événement presque vide.
-- **Effort** : `alpha` rémunère la durée. Un week-end vaut 4 fois une heure.
+- **Fill rate**: the factor `(1 + N/beta)` doubles the prize pool of a fully booked event compared to a largely empty one.
+- **Effort scale**: `alpha` scales with duration. A weekend activity earns 4x a 1-hour session.
 
-## 5. Ce qui n'est pas dans le périmètre
+## 5. Out of Scope
 
-- Récompenses matérielles ou financières.
-- Réécriture de l'historique de points.
-- Détection de fraude avancée (voir risques dans [10](10-plan-de-livraison-et-risques.md)).
+- Physical or monetary rewards.
+- Historical retroactive points recalculation.
+- Advanced automated fraud detection (see risks in [10](10-plan-de-livraison-et-risques.md)).

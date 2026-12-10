@@ -1,24 +1,24 @@
-# 06 - Risques et vérifications
+# 06 - Risks and Verifications
 
-## 1. Vérifications
+## 1. Verifications
 
-Relecture du 2026-11-07 : huit points réglés par lecture, deux restent à essayer (V3, V4 en partie). Mise à jour après livraison (2026-11-07) : V4 fait au curl, appareil à faire ; V3 à faire après déploiement.
+Review from 2026-11-07: eight items resolved via code inspection, two remain to be tested (V3, V4 partially). Post-delivery update (2026-11-07): V4 completed via curl, device test pending; V3 to be tested after deployment.
 
-| # | Point | Résultat | Conséquence |
+| # | Item | Result | Consequence |
 | :--- | :--- | :--- | :--- |
-| V1 | Que devient un événement si le **géocodage échoue** ? | **Réglé par lecture.** `location` est nullable (`domain-event/src/models/event.model.ts:38-44`) ; le géocodage est asynchrone dans `worker-event` (`app.module.ts:92-95`) ; un échec passe la saga en `FAILED`. **Inférence** : invisible par `ST_DWithin`, y compris juste après la création | Le seed attend le géocodage ; un événement sans coordonnées est hors du direct (accepté) |
-| V2 | Le **formulaire de création** accepte-t-il un début maintenant ou dans le passé ? | **Réglé.** Oui à partir d'aujourd'hui 00:00 (`nativapp/src/api/event/event.schema.ts:26-35`) ; le back exige seulement début avant fin (`event.service.ts:81`) | Le seed n'est pas la seule source de démonstration |
-| V3 | Les messages **entrants** traversent-ils le proxy de la gateway ? | **À faire après déploiement** (essai requis). À la lecture, le proxy fait l'upgrade puis tunnelise (`ws-proxy.middleware.ts:93-144`) ; `ws-service` #54 et `api-gateway` #111 sont fusionnées mais pas déployées | À essayer avant LE-11a : `socket.io-client` par la gateway, émission, observation côté `ws-service`. Si non, modifier le proxy |
-| V4 | OSRM piéton : `table`, `geometries=geojson`, `User-Agent` | **Curl fait, appareil à faire.** `table` et `route` en GeoJSON fonctionnent (curl, [01](01-etat-des-lieux.md) section 8). Envoi du `User-Agent` par React Native **non testé** sur appareil (écran livré par nativapp #112) | À tester sur appareil. Sans `User-Agent` : risque de blocage par l'hôte |
-| V5 | `@volontariapp/logger` masque-t-il `latitude` et `longitude` ? | **Réglé : non** (`logger/src/masking.ts:4-22`) | `masking.keys` dans `ws-service/src/main.ts` (LE-08a) ; jamais de coordonnée interpolée |
-| V6 | Contrôleur HTTP dans `ws-service`, sortie vers Redis | **Réglé.** Aucun contrôleur, serveur Express présent (`main.ts`) ; sortie Redis autorisée (`ws-service.yaml:66-81`) | Ajouter un contrôleur (LE-08a) ; aucun lot `deploy` |
-| V7 | Sérialisation de `statuses` et `area` dans `GET /events` | **Réglé par précédent** : Explore envoie déjà ces paramètres par `params` axios (`explore-search.utils.ts:26-37`), la gateway convertit les statuts (`search-events.request.dto.ts:50-56`) | Même chemin ; non testé de bout en bout avec les nouveaux paramètres |
-| V8 | La gateway conserve-t-elle l'ordre de `ms-event` ? | **Réglé : oui** (`search-events.response.dto.ts:16`, enrichissement en place) | Le client retrie quand même par temps de marche |
-| V9 | Le `ValidationPipe` rejette-t-il un paramètre inconnu ? | **Réglé : non** (`{ transform: true }` sans `whitelist`, `api-gateway/src/main.ts:71`) : paramètre ignoré | LE-10 peut être fusionnée avant le déploiement de LE-07 |
-| V10 | Texte de la permission de localisation | **Réglé** : `nativapp/app.json:37-40` (pas `app.config.js`), ne parle que des événements à proximité ; `locationAlwaysAndWhenInUsePermission` déclarée sans usage | Réécrire dans LE-11a ; vérifier si `app.config.js` réécrit ces clés |
-| V11 | Restent non vérifiés | Un `UPDATE` SQL d'état hors migrations ; index sur `end_at` ; `system-seed.service.ts` ; mock `react-native-maps` dans `jest.setup.js` ; codes d'erreur disponibles dans `errors-nest` ; client HTTP de la gateway | Chacun est à lire au début du lot concerné |
+| V1 | What happens to an event if **geocoding fails**? | **Resolved via code inspection.** `location` is nullable (`domain-event/src/models/event.model.ts:38-44`); geocoding is asynchronous in `worker-event` (`app.module.ts:92-95`); failure marks the saga as `FAILED`. **Inference**: invisible via `ST_DWithin`, including immediately after creation | Seed script awaits geocoding; an event without coordinates is excluded from live view (accepted) |
+| V2 | Does the **creation form** accept a start time equal to now or in the past? | **Resolved.** Yes, starting from today 00:00 (`nativapp/src/api/event/event.schema.ts:26-35`); backend only enforces start before end (`event.service.ts:81`) | Seed script is not the only demonstration source |
+| V3 | Do **inbound** messages traverse the gateway proxy? | **To be performed post-deployment** (test required). Based on code inspection, proxy performs upgrade then tunnels (`ws-proxy.middleware.ts:93-144`); `ws-service` #54 and `api-gateway` #111 are merged but not deployed | To be tested before LE-11a: `socket.io-client` through gateway, emit message, observe on `ws-service` side. If failing, modify proxy |
+| V4 | OSRM pedestrian routing: `table`, `geometries=geojson`, `User-Agent` | **Curl tested, device test pending.** `table` and `route` in GeoJSON work (curl, [01](01-etat-des-lieux.md) section 8). Sending `User-Agent` via React Native **untested** on real device (screen delivered via nativapp #112) | To test on device. Without `User-Agent`: risk of host rate-limiting or blocking |
+| V5 | Does `@volontariapp/logger` mask `latitude` and `longitude`? | **Resolved: no** (`logger/src/masking.ts:4-22`) | Add `masking.keys` in `ws-service/src/main.ts` (LE-08a); never log interpolated coordinates |
+| V6 | HTTP controller in `ws-service`, egress to Redis | **Resolved.** No controller currently present, Express server available (`main.ts`); Redis egress allowed (`ws-service.yaml:66-81`) | Add a controller (LE-08a); no `deploy` batch needed |
+| V7 | Serialization of `statuses` and `area` in `GET /events` | **Resolved by precedent**: Explore already sends these parameters via axios `params` (`explore-search.utils.ts:26-37`), gateway converts statuses (`search-events.request.dto.ts:50-56`) | Same path; not tested end-to-end with the new parameters |
+| V8 | Does the gateway preserve `ms-event` sorting order? | **Resolved: yes** (`search-events.response.dto.ts:16`, enrichment in place) | Client still resorts by walking duration |
+| V9 | Does `ValidationPipe` reject unknown parameters? | **Resolved: no** (`{ transform: true }` without `whitelist`, `api-gateway/src/main.ts:71`): parameter is ignored | LE-10 can be merged before deploying LE-07 |
+| V10 | Location permission copy text | **Resolved**: `nativapp/app.json:37-40` (not `app.config.js`), only mentions nearby events; `locationAlwaysAndWhenInUsePermission` declared without active usage | Rewrite in LE-11a; verify if `app.config.js` overrides these keys |
+| V11 | Remaining unverified items | Direct SQL `UPDATE` outside migrations; index on `end_at`; `system-seed.service.ts`; `react-native-maps` mock in `jest.setup.js`; available error codes in `errors-nest`; gateway HTTP client | Each to be verified at the start of the relevant batch |
 
-Commandes de test OSRM (V4) :
+OSRM test commands (V4):
 
 ```bash
 curl -s -A "volontariapp-demo/0.1" "https://routing.openstreetmap.de/routed-foot/table/v1/foot/2.3522,48.8566;2.3376,48.8606;2.3200,48.8700?sources=0&annotations=duration"
@@ -28,45 +28,45 @@ curl -s -A "volontariapp-demo/0.1" "https://routing.openstreetmap.de/routed-foot
 curl -s -A "volontariapp-demo/0.1" "https://routing.openstreetmap.de/routed-foot/route/v1/foot/2.3522,48.8566;2.3376,48.8606?overview=full&geometries=geojson"
 ```
 
-## 2. Risques
+## 2. Risks
 
-| # | Risque | Gravité | Réponse prévue |
+| # | Risk | Severity | Planned Mitigation |
 | :--- | :--- | :--- | :--- |
-| R1 | Aucun événement en cours dans les données de démo : l'écran paraît cassé | Élevée | LE-04 (seed) ; V2 |
-| R2 | Événement complet non détecté : l'échec du comptage de participants est silencieux (valeur de `ms-event`, probablement 0) | Moyenne | Accepté pour la démo ; le serveur ne bloque pas non plus la participation ; LE-12 en option. Capacité 0 : sans limite (D19) |
-| R3 | OSRM public indisponible ou limité (1 requête par seconde, aucune garantie) | Moyenne | File d'attente, cache de 60 s, repli à vol d'oiseau marqué "estimé" |
-| R4 | Suivi d'une personne par un tiers (partage de position) | **Élevée** | ADR-6 : organisateur seul, désactivé par défaut, arrondi 100 m, TTL, arrêt à l'arrivée, aucun historique |
-| R5 | Fuite de coordonnées dans les journaux | Élevée | Règle d'équipe, V5, test ou relecture dans LE-08 et LE-09 |
-| R6 | `nativapp` envoie `endAtFrom` avant le déploiement du back | Nulle | La gateway ignore le paramètre (V9) ; le filtre client reste |
-| R7 | Deux bumps concurrents de `@volontariapp/contracts` (PR A automatique et PR B manuelle) | Moyenne | A d'abord, B rebasée sur A ; `changeset version` après le rebase seulement |
-| R8 | Le verrou STOP bloque tous les sous-agents d'une session qui a édité `proto-registry` ou `npm-packages` (vérifié : ils partagent son `session_id`) | Élevée si ignoré | LE-01 et LE-05 dans des processus `claude -p` séparés (D21) ; `release` lève toutes les sessions |
-| R13 | Endpoint interne de `ws-service` appelé avec un jeton interne quelconque (21 sources autorisées par le réseau) | Élevée | Jeton lié à `userId`, chemin hors `/socket.io`, plafond revérifié (D18) |
-| R14 | Arrivée jamais détectée à cause de l'arrondi | Moyenne | Arrivée côté client sur la position brute, repli serveur à 150 m (D17) |
-| R15 | Partage qui survit à l'expiration du jeton d'accès, à un blocage ou à une suppression de compte | Faible | Borné par le TTL de l'autorisation ; limite connue |
-| R16 | Point fantôme chez l'organisateur (app du participant tuée) | Faible | Purge côté client après 120 s ([03](03-nativapp.md) section 8) |
-| R17 | Démo périmée : les événements seedés finissent 3 h après le seed | Moyenne | Relancer le seed avant chaque démo ; durée configurable |
-| R18 | Copies multiples de `@volontariapp/database` après un bump de `domain-*` : TypeORM échoue (`No metadata for EventQueueModel`, `No mapping registered from JobsOutboxEntity`) et toute écriture renvoie 500 (rencontré sur `ms-event` #91) | Élevée | Vérifier `yarn.lock` (une seule copie de `database`) ; aligner `database`, `shared` et `outbox` sur les versions du domaine ; lire l'artefact `e2e-diagnostics` de la CI (journaux des services) |
-| R9 | `isEventLive` compte un événement `IN_PROGRESS` dont la fin est dépassée (organisateur qui oublie de terminer) | Faible | Garde `endAt > maintenant` dans la règle de sélection |
-| R10 | Un événement démarré par l'organisateur **avant** son heure de début est écarté par `startDateTo = maintenant` | Faible | Limite connue, acceptée |
-| R11 | Un événement sans date de fin paraît finir maintenant (`formatTimestamp`) | Faible | Écarté du direct : acceptable pour la démo |
-| R12 | Position rafraîchie seulement toutes les 30 s : le point de l'organisateur peut être périmé | Faible | Horodatage affiché ; l'arrêt à l'arrivée évite les points fantômes |
+| R1 | No event currently active in demo data: screen appears broken | High | LE-04 (seed); V2 |
+| R2 | Full event not detected: participant count failure is silent (value from `ms-event`, likely 0) | Medium | Accepted for demo; server does not block participation either; LE-12 optional. Capacity 0: unlimited (D19) |
+| R3 | Public OSRM instance unavailable or rate-limited (1 request per second, no SLA) | Medium | Request queue, 60s cache, crow-flies fallback marked as "estimated" |
+| R4 | Third-party tracking of an individual (location sharing) | **High** | ADR-6: organizer only, disabled by default, 100m rounding, TTL, termination upon arrival, no history stored |
+| R5 | Coordinate leakage in application logs | High | Team rule, V5, unit test or code review in LE-08 and LE-09 |
+| R6 | `nativapp` sends `endAtFrom` before backend deployment | None | Gateway ignores the parameter (V9); client-side filter remains active |
+| R7 | Two concurrent bumps of `@volontariapp/contracts` (automatic PR A and manual PR B) | Medium | Merge A first, rebase B onto A; run `changeset version` only after rebase |
+| R8 | STOP rule locks all subagents of a session that edited `proto-registry` or `npm-packages` (verified: they share its `session_id`) | High if ignored | Execute LE-01 and LE-05 in separate `claude -p` processes (D21); `release` lifts the lock across sessions |
+| R13 | Internal endpoint of `ws-service` called with arbitrary internal token (21 allowed sources on network) | High | Token scoped to `userId`, route outside `/socket.io`, rate-limit cap rechecked (D18) |
+| R14 | Arrival never detected due to location rounding | Medium | Client-side arrival detected on raw position, server fallback at 150m (D17) |
+| R15 | Location sharing survives access token expiration, account block, or account deletion | Low | Bounded by grant TTL; known limitation |
+| R16 | Ghost marker displayed for organizer (participant app killed) | Low | Client-side cleanup after 120s ([03](03-nativapp.md) section 8) |
+| R17 | Stale demo: seeded events conclude 3 hours after seeding | Medium | Rerun seed script prior to each demo; configurable duration |
+| R18 | Multiple copies of `@volontariapp/database` after bumping `domain-*`: TypeORM fails (`No metadata for EventQueueModel`, `No mapping registered from JobsOutboxEntity`) and all writes return 500 (encountered on `ms-event` #91) | High | Verify `yarn.lock` (single copy of `database`); align `database`, `shared`, and `outbox` with domain versions; inspect CI `e2e-diagnostics` artifact (service logs) |
+| R9 | `isEventLive` counts an `IN_PROGRESS` event whose end time has passed (organizer forgets to finish) | Low | `endAt > now` guard in selection rule |
+| R10 | Event started by organizer **before** its scheduled start time is excluded by `startDateTo = now` | Low | Known limitation, accepted |
+| R11 | Event without end date appears to finish now (`formatTimestamp`) | Low | Excluded from live view: acceptable for demo |
+| R12 | Position refreshed only every 30s: organizer marker may appear delayed | Low | Display timestamp; arrival termination avoids phantom markers |
 
-## 3. Plan de test
+## 3. Test Plan
 
-| Niveau | Quoi | Où |
+| Level | Scope | Location |
 | :--- | :--- | :--- |
-| Unitaire | Règle de sélection, service de trajet, hooks, handler `live.position`, contrôles d'autorisation, filtre `endAtFrom` | Chaque dépôt, selon `AGENTS.md` section 3 (mocks et factories séparés) |
-| Contrat | `buf lint`, `buf breaking` ; build des paquets avant tout changeset | `proto-registry`, `npm-packages` |
-| Intégration | Appel gateway vers `ws-service` avec jeton interne lié ; refus d'un jeton d'un autre utilisateur ; une requête par le proxy vers `/socket.io/../internal/live/grants` n'atteint pas le contrôleur ; message entrant par le proxy (V3) | CI |
-| E2E | Parcours complet via la CI | **Jamais en local** : pousser et lire le job `e2e` |
-| Manuel | Voir le scénario de démonstration | Simulateur avec position simulée |
+| Unit | Selection rule, routing service, hooks, `live.position` handler, authorization checks, `endAtFrom` filter | Each repository, per `AGENTS.md` section 3 (isolated mocks and factories) |
+| Contract | `buf lint`, `buf breaking`; package build prior to any changeset | `proto-registry`, `npm-packages` |
+| Integration | Gateway call to `ws-service` with scoped internal token; rejection of token belonging to different user; request through proxy to `/socket.io/../internal/live/grants` does not reach controller; inbound message through proxy (V3) | CI |
+| E2E | Full user journey via CI | **Never run locally**: push and inspect the `e2e` workflow run |
+| Manual | Refer to demonstration scenario | Simulator with mocked location coordinates |
 
-## 4. Scénario de démonstration
+## 4. Demonstration Scenario
 
-1. Lancer le seed LE-04 juste avant la démo (profils normal, fin proche, complet : [04](04-contrats-et-backend.md) section 6.1) et attendre le géocodage ; à défaut, créer les événements depuis l'app (V2).
-2. Simuler la position du téléphone à proximité (position personnalisée du simulateur).
-3. Ouvrir le bouton central, "Rejoindre un direct" : trois cartes triées par temps de marche, le complet en grisé, l'événement qui finit trop tôt absent.
-4. Rejoindre le premier : il passe dans "Mon événement" avec le tracé et le temps restant.
-5. Rouvrir le bouton central : le libellé est devenu "Mon événement en direct".
-6. Couper le réseau vers OSRM : la liste s'affiche avec "estimé".
-7. Palier 4 : activer le partage, vérifier chez l'organisateur un point arrondi, puis l'arrêt à l'arrivée (détecté par le téléphone du participant).
+1. Run seed script LE-04 right before the demo (normal profile, near-end profile, full profile: [04](04-contrats-et-backend.md) section 6.1) and wait for geocoding; alternatively, create events directly from the app (V2).
+2. Simulate phone position nearby (custom coordinates in device simulator).
+3. Tap the center button, "Join a live event": three cards displayed sorted by walking time, full event grayed out, event ending too soon excluded.
+4. Join the first event: it transitions to "My live event" showing route line and remaining time.
+5. Tap the center button again: label has changed to "My live event".
+6. Disconnect network connectivity to OSRM: list displays with "estimated" badge.
+7. Milestone 4: enable live location sharing, verify rounded marker on organizer device, followed by arrival termination (detected by participant device).
